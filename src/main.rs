@@ -7,6 +7,7 @@ mod github;
 mod monitor;
 mod preview;
 mod storage;
+mod update;
 use monitor::Monitor;
 use rune::{AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use serde_json::Value;
@@ -753,6 +754,13 @@ fn compact_window() {
     });
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("update") {
+        if let Err(error) = update::run() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("hapmon {}", env!("CARGO_PKG_VERSION"));
         return;

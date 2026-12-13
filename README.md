@@ -1,21 +1,36 @@
 <p align="center"><img src="hapmon.svg" width="64" alt=""></p>
 <h1 align="center">Hapmon</h1>
 <p align="center">Track local AI tools, the processes they start and the disk space their projects use.</p>
-<p align="center"><a href="https://github.com/hapwi/hapmon/releases/latest">Download</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#json">JSON</a> · <a href="LICENSE">MIT</a></p>
+<p align="center"><a href="https://github.com/hapwi/hapmon/releases/latest">Download</a> · <a href="#install">Install</a> · <a href="#update">Update</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="#json">JSON</a> · <a href="LICENSE">MIT</a></p>
 
 ## Install
 
-On **x86-64 Linux with glibc 2.39 or newer** (including Ubuntu 24.04), run this command to install or update Hapmon.
+**One command installs Hapmon and its monitoring tool** on x86-64 Linux with glibc 2.39 or newer. No sudo, Rust toolchain or separate download is needed.
 
 ```sh
 curl -fsSL https://github.com/hapwi/hapmon/releases/latest/download/install.sh | sh
 ```
 
-Open **Hapmon** from your app launcher or run `~/.local/bin/hapmon`. Restart the app after updating.
+Open **Hapmon** from your app launcher or run `~/.local/bin/hapmon`.
 
-The installer verifies the release archive against its SHA-256 checksum. It installs Hapmon, a private copy of [bawk](https://github.com/anomalyco/blood), the app icon and a desktop entry under `~/.local`. No administrator access, Rust setup or separate collector install is needed.
+## Update
 
-To inspect the installer first, download **install.sh** from the [latest release](https://github.com/hapwi/hapmon/releases/latest), read it and run `sh install.sh`. Check your system with `uname -m` and `getconf GNU_LIBC_VERSION`. For other Linux systems see [Build from source](#build-from-source).
+```sh
+hapmon update
+```
+
+Hapmon checks GitHub for a newer stable release. If one is available, it downloads the package, verifies its SHA-256 checksum and installs it for your user. Reopen the app to use the new version. If you’re already up to date, nothing changes.
+
+- **Check only** with `hapmon update --check`.
+- **Upgrading from v0.1 or v0.2?** Run the [install command](#install) once to get the updater.
+- **Command not found?** Use `~/.local/bin/hapmon update` if your shell doesn’t include `~/.local/bin` on its search path.
+
+<details>
+<summary>What does the installer put on my computer?</summary>
+
+The [installer](https://github.com/hapwi/hapmon/releases/latest/download/install.sh) verifies the archive checksum, then installs Hapmon, its own copy of [bawk](https://github.com/anomalyco/blood), the app icon, licenses and a desktop entry under `~/.local`. It leaves any system copy of bawk alone. You can check your platform with `uname -m` and `getconf GNU_LIBC_VERSION`.
+
+</details>
 
 ![Hapmon in Rune showing simulated AI activity, memory and tool storage](docs/hapmon.png)
 
@@ -67,7 +82,12 @@ A generated folder name can hide what a project copy was for. The worktree list 
 
 Checks repeat at confirmation. Process visibility and filesystem races limit what they can detect. Stop related tasks first and back up anything irreplaceable. No cleanup runs on a timer. Close the window to stop monitoring.
 
-## Optional integrations
+## Optional features
+
+CPU, memory and process monitoring work with the release package. Other features use tools and services already on your system. Only GitHub pull request lookup needs a GitHub sign-in. The updater uses public releases.
+
+<details>
+<summary>Which tools do individual features use?</summary>
 
 | Feature | Requirement |
 | --- | --- |
@@ -77,25 +97,7 @@ Checks repeat at confirmation. Process visibility and filesystem races limit wha
 | Listener detection and opening folders | `ss` from iproute2 and `xdg-open` |
 | GPU readings | NVIDIA drivers with `nvidia-smi` |
 
-## Build from source
-
-Use a recent stable Rust toolchain, Cargo, Git, a C/C++ toolchain, pkg-config and Linux desktop development libraries. On x86-64, the source installer downloads bawk if missing. On other architectures, install [bawk](https://github.com/anomalyco/blood) first. On Arch or Omarchy, install the build tools with
-
-```sh
-sudo pacman -S --needed base-devel curl git rustup wayland libxkbcommon libx11 vulkan-icd-loader
-rustup default stable
-```
-
-Skip Rust setup if you already have a current toolchain. The first build compiles Rune and may take several minutes.
-
-```sh
-git clone https://github.com/hapwi/hapmon.git
-cd hapmon
-./install.sh
-~/.local/bin/hapmon
-```
-
-With bawk available, run without installing using `cargo run --locked`. To update a source installation, run `git pull --ff-only && ./install.sh` in the clone.
+</details>
 
 ## JSON
 
@@ -119,10 +121,10 @@ The full output includes process names, PIDs, working folder names, project path
 
 | Symptom | What to check |
 | --- | --- |
-| No system readings | Run `~/.local/lib/hapmon/bawk --version` or `bawk --version`. Check that /proc is mounted and getconf is installed. |
+| No system readings | Rerun the install command to restore the bundled collector. Check that `/proc` is mounted and `getconf` is available. |
 | No GPU reading | Run `nvidia-smi` in the same session. CPU and memory work independently. |
 | Empty Windows tab | Run `hyprctl -j clients` inside Hyprland. |
-| Binary reports a missing GLIBC version | Build from source on the target machine. |
+| Binary reports a missing GLIBC version | See [building from source](CONTRIBUTING.md#build-from-source). |
 | Launcher cannot find Hapmon | Run `~/.local/bin/hapmon` directly and check your desktop session PATH. |
 
 ## Uninstall
@@ -139,14 +141,8 @@ rm -f ~/.local/lib/hapmon/bawk ~/.local/share/licenses/hapmon/LICENSE \
   ~/.local/share/licenses/hapmon/bawk-LICENSE ~/.local/share/licenses/hapmon/bawk-UNICODE-LICENSE.txt
 ```
 
-## Development
+## Contributing
 
-The native UI is Rust with [Anomaly Rune](https://github.com/anomalyco/rune). Blood’s bawk runs [the AWK collector](src/sample.awk) for CPU, memory and uptime. [The Rust sampler](src/monitor.rs) adds process counters, NVIDIA metrics and Hyprland clients. Hapmon itself contains Rust and AWK, not Blood source.
-
-Render the screenshot with synthetic data using `cargo run --locked -- --scene preview --size 1080x800 --scale 2 --snap docs/hapmon.png`. For bug reports include your distribution, Hapmon version and steps to reproduce. Please redact personal data.
-
-### Packaging a release
-
-Update the version in `Cargo.toml` and `Cargo.lock`, then record the changes in [the changelog](CHANGELOG.md). Run `./scripts/package.sh` on x86-64 Linux with Podman. It builds the locked release, checks the pinned bawk archive, and tests installation and JSON output in an isolated Ubuntu 24.04 container. Publish all three files from `target/package/v<version>/` together on the matching GitHub release. The installer pins the archive version and checksum.
+See [the contributor guide](CONTRIBUTING.md) for source builds, development and release packaging.
 
 [MIT](LICENSE) · [OpenMono by Anomaly](https://github.com/anomalyco/openmono) is bundled under the [SIL Open Font License](fonts/OFL.txt).

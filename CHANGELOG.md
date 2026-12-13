@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-13
+
+### New
+
+- `hapmon update` checks for a newer stable release, verifies the download and installs it. `hapmon update --check` reports availability without changing your installation.
+
+### Improved
+
+- The README puts the one-command installer and updater together. Build instructions now live in the contributor guide.
+
 ## 0.2.0 - 2026-12-13
 
 ### New
