@@ -13,13 +13,13 @@ use rune::{AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col
 use serde_json::Value;
 use std::{sync::mpsc, thread, time::Duration};
 
-const BG: u32 = 0x191a1c;
+const BG: u32 = 0x18191b;
 const PANEL: u32 = 0x202124;
-const LINE: u32 = 0x343538;
+const LINE: u32 = 0x303236;
 const INK: u32 = 0xf2f3f4;
-const FAINT: u32 = 0xadafb4;
+const FAINT: u32 = 0xa3a6ac;
 const ACCENT: u32 = 0xb8c6d8;
-const SILVER: u32 = 0xc3c5c9;
+const SILVER: u32 = 0xc9cbd0;
 const SKY: u32 = 0xafb9c5;
 const GOLD: u32 = 0xf5c486;
 const MINT: u32 = 0x78dbb4;
@@ -314,17 +314,18 @@ fn inset_row(line: El) -> El {
         .child(el().w(0.))
 }
 fn hover_row(line: El) -> El {
-    line.radius(9.)
+    line.radius(7.)
+        .clip_rounded(7.)
         .fill(Color::srgb(BG))
-        .hover_fill(Color::srgb(0x202225))
+        .hover_fill(Color::srgb(0x24262a))
         .press_fill(Color::srgb(0x151618))
 }
 fn focus_row(line: El, win: Option<&Value>) -> El {
     let Some(window) = win else {
-        return inset_row(line.child(el().w(23.)));
+        return inset_row(line.child(el().w(24.)));
     };
     let Some(address) = window["address"].as_str() else {
-        return inset_row(line.child(el().w(23.)));
+        return inset_row(line.child(el().w(24.)));
     };
     let addr = address.to_owned();
     let pid = window["pid"].clone();
@@ -392,7 +393,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .h_full()
             .child(design::rail(s, rail, cx.window_size().1))
-            .child(body)
+            .fill(Color::srgb(0x121315))
+            .child(
+                body.border(1., Color::srgb(0x292b2f))
+                    .radius(12.)
+                    .clip_rounded(12.),
+            )
     } else {
         body
     }
@@ -403,9 +409,9 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
     let pad = if compact {
         12.
     } else if short {
-        18.
+        16.
     } else {
-        24.
+        20.
     };
     let w = (width - 2. * pad).max(230.);
     let d = &s.data;
@@ -421,10 +427,10 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
     let mut header = row()
         .w_full()
         .center_y()
-        .gap(12.)
+        .gap(8.)
         .child(label(
             ["AI activity", "Storage", "Processes", "Windows", "Apps"][s.dash.page],
-            if compact || short { 19. } else { 22. },
+            if compact { 17. } else { 20. },
             680.,
             INK,
         ))
@@ -455,7 +461,7 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
         .h_full()
         .fill(Color::srgb(BG))
         .padding(pad)
-        .gap(if short { 13. } else { 20. })
+        .gap(if short { 12. } else { 16. })
         .child(header.key("header"));
     if let Some(err) = s.error {
         return root.child(label(err, 14., 500., GOLD));
@@ -521,7 +527,7 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
             root = root.child(if compact {
                 metrics
             } else {
-                design::overview(s, w, short)
+                design::overview(s, w, height < 760.)
             })
         }
 
@@ -568,45 +574,14 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
             metrics
         });
     }
-    if !windows
-        && !short
-        && !compact
-        && let Some(p) = d["processes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| !s.with_windows || mapped(d, p).is_some())
-            .max_by(|a, b| score(a).total_cmp(&score(b)))
-    {
-        let name = p["name"].as_str().unwrap_or("—");
-        let msg = if s.memory {
-            "Largest process"
-        } else {
-            "Most active process"
-        };
-        root = root.child(
-            row()
-                .center_y()
-                .gap(12.)
-                .child(label(msg, 15., 500., FAINT))
-                .child(label(name, 19., 650., INK))
-                .child(space())
-                .child(label(
-                    usage(p, key),
-                    20.,
-                    650.,
-                    if s.memory { SKY } else { ACCENT },
-                )),
-        );
-    }
     if tiny {
         root = root.child(s.dash.search(w));
     }
     if !tiny && !windows {
-        root = root.child(controls);
+        root = root.child(inset_row(controls));
     }
     let wide = w > 580.;
-    let mut headings = row().gap(8.).center_y().child(
+    let mut headings = row().h(28.).gap(8.).center_y().child(
         label(
             if windows { "Application" } else { "Process" },
             12.,
@@ -634,12 +609,12 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
             );
         }
     }
-    headings = headings.child(el().w(if windows { 57. } else { 23. }));
+    headings = headings.child(el().w(if windows { 58. } else { 24. }));
     let mut table = col()
         .w_full()
         .gap(3.)
         .child(inset_row(headings))
-        .child(el().h(5.));
+        .child(el().w_full().h(1.).fill(Color::srgb(LINE)));
     if windows {
         rows = d["windows"].as_array().into_iter().flatten().collect();
         rows.retain(|p| s.dash.matches_process(p));
@@ -652,8 +627,16 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
         let name = p[if windows { "app" } else { "name" }]
             .as_str()
             .unwrap_or("—");
+        let name = match name {
+            "com.mitchellh.ghostty" => "Ghostty",
+            "com.t3tools.T3Code" | "t3code" => "T3 Code",
+            "tot-desktop" => "Tot",
+            "Chatgpt" => "ChatGPT",
+            "hapmon" => "Hapmon",
+            _ => name,
+        };
         let c = SILVER;
-        let mut line = row().w_full().h(47.).gap(8.).center_y();
+        let mut line = row().w_full().h(44.).gap(8.).center_y();
         if wide {
             line = line.child(
                 el().size(29., 29.)
@@ -731,6 +714,7 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
     root.child(
         col()
             .on_hover_change(hold_order)
+            .clip_rounded(8.)
             .key(if windows {
                 "windows"
             } else if s.with_windows {

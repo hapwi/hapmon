@@ -13,6 +13,7 @@ fn read(cmd: &mut Command) -> Option<String> {
 pub struct Monitor {
     ticks: HashMap<(u32, u64), u64>,
     page_kib: u64,
+    clock_hz: u64,
     total: u64,
     idle: u64,
 }
@@ -59,6 +60,9 @@ impl Monitor {
             .and_then(|out|serde_json::from_str::<Vec<Value>>(&out).ok())
             .map(|list|list.iter().filter(|w|w["mapped"]==true).map(|w|json!({"address":w["address"],"pid":w["pid"],"app":w["class"],"workspace":w["workspace"]["name"]})).collect::<Vec<_>>());
         if self.page_kib == 0 {
+            self.clock_hz = read(Command::new("getconf").arg("CLK_TCK"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or_default();
             self.page_kib = read(Command::new("getconf").arg("PAGESIZE"))
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .ok_or("Cannot read memory page size")?
@@ -107,6 +111,17 @@ impl Monitor {
         }
         self.ticks = ticks;
         crate::activity::annotate(&mut processes);
+        if self.clock_hz > 0 {
+            for p in processes
+                .iter_mut()
+                .filter(|p| crate::activity::can_stop(p))
+            {
+                if let Some(start) = p["start_ticks"].as_u64() {
+                    p["running_seconds"] =
+                        (uptime as u64).saturating_sub(start / self.clock_hz).into();
+                }
+            }
+        }
         processes.sort_by_key(|p| std::cmp::Reverse(p["rss_kib"].as_u64()));
         Ok(
             json!({"uptime_seconds":uptime as u64,"cpu_percent":(cpu>=0.).then_some(cpu.min(100.)),

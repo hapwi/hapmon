@@ -41,7 +41,7 @@ impl Keycap {
         let (edge, base) = if seated {
             (0x101113, 0x363739)
         } else {
-            (0x66686c, 0x3d3f43)
+            (0x4e5156, 0x34363a)
         };
         let face = self.face.radius(6.).linear_gradient(
             std::f32::consts::PI,
@@ -53,9 +53,9 @@ impl Keycap {
                 ]
             } else {
                 [
-                    (0., Color::srgb(0x47494d)),
-                    (0.16, Color::srgb(0x414348)),
-                    (1., Color::srgb(0x313337)),
+                    (0., Color::srgb(0x393b40)),
+                    (0.16, Color::srgb(0x34363a)),
+                    (1., Color::srgb(0x292b2f)),
                 ]
             },
         );
@@ -71,7 +71,7 @@ impl Keycap {
                 tx.instant();
                 action(s)
             });
-        bevel(col().radius(9.).padding(1.), 0x0e0f11, 0x414348).child(
+        bevel(col().radius(9.).padding(1.), 0x0e0f11, 0x34363a).child(
             col()
                 .radius(8.)
                 .padding(1.)
@@ -164,7 +164,7 @@ pub fn rail(s: &State, width: f32, height: f32) -> El {
     ];
     let full = width > 100.;
     let tall = height >= 480.;
-    let bg = 0x151618;
+    let bg = 0x121315;
     let mut mark = row().gap(2.).center_y();
     for h in [7., 14., 9., 19., 11.] {
         mark = mark.child(el().size(2.5, h).radius(1.25).fill(Color::srgb(0x202328)))
@@ -177,7 +177,7 @@ pub fn rail(s: &State, width: f32, height: f32) -> El {
     if full {
         brand = brand.child(label("Hapmon", 17., 650., INK));
     }
-    let pad = if full { 10. } else { 13. };
+    let pad = if full { 12. } else { 13. };
     let inner = width - 2. * pad;
     let mut rail = col()
         .w(width)
@@ -185,15 +185,15 @@ pub fn rail(s: &State, width: f32, height: f32) -> El {
         .padding(pad)
         .gap(4.)
         .fill(Color::srgb(bg))
-        .child(el().h(if tall { 8. } else { 2. }))
+        .child(el().h(if tall { 6. } else { 2. }))
         .child(if full { brand } else { brand.gap(5.) })
-        .child(el().h(if tall { 18. } else { 6. }));
+        .child(el().h(if tall { 14. } else { 6. }));
     for i in 0..5 {
         if i == 2 {
             rail = rail
-                .child(el().h(if tall { 12. } else { 3. }))
+                .child(el().h(if tall { 8. } else { 3. }))
                 .child(el().w_full().h(1.).fill(Color::srgb(0x2a2c30)))
-                .child(el().h(if tall { 12. } else { 3. }));
+                .child(el().h(if tall { 8. } else { 3. }));
         }
         let active = i == s.dash.page;
         let mut link = row()
@@ -213,7 +213,7 @@ pub fn rail(s: &State, width: f32, height: f32) -> El {
             ));
         }
         link = if active {
-            bevel(link.border(1., Color::srgb(0x3b3d41)), 0x313337, 0x292b2f)
+            link.fill(Color::srgb(0x292b2f))
         } else {
             link.fill(Color::srgb(bg)).hover_fill(Color::srgb(0x222427))
         };
@@ -481,33 +481,25 @@ pub fn overview(s: &State, w: f32, short: bool) -> El {
 }
 
 pub fn tab(name: &str, selected: bool) -> El {
-    col()
-        .h(31.)
+    row()
+        .h(30.)
         .center()
-        .gap(5.)
-        .child(
-            row()
-                .center()
-                .gap(6.)
-                .child(el().w(1.))
-                .child(label(
-                    name,
-                    13.,
-                    if selected { 600. } else { 450. },
-                    if selected { INK } else { FAINT },
-                ))
-                .child(el().w(1.)),
-        )
-        .child(
-            el().w_full()
-                .h(2.)
-                .radius(1.)
-                .fill(Color::srgb(if selected { SILVER } else { LINE })),
-        )
+        .gap(8.)
+        .radius(7.)
+        .clip_rounded(7.)
+        .fill(Color::srgb(if selected { 0x303237 } else { BG }))
+        .hover_fill(Color::srgb(if selected { 0x303237 } else { 0x232529 }))
+        .child(el().w(1.))
+        .child(label(
+            name,
+            13.,
+            if selected { 600. } else { 450. },
+            if selected { INK } else { FAINT },
+        ))
+        .child(el().w(1.))
         .role("button")
         .label(name.to_owned())
         .focusable(true)
-        .hover_brightness(1.35)
 }
 pub fn toggle(name: &str, selected: bool) -> El {
     let mut check = el()

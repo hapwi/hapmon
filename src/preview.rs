@@ -8,7 +8,7 @@ pub(super) fn preview(s: &mut State) {
         "rustc", "codex", "node", "claude", "Cursor", "t3code", "bun", "ollama", "Music",
         "Terminal",
     ];
-    let processes: Vec<_> = names
+    let mut processes: Vec<_> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -17,6 +17,17 @@ pub(super) fn preview(s: &mut State) {
         "cpu_percent":([21.3,12.8,5.3,3.6,2.1,1.2,0.8,0.4,0.2,0.1][i])})
         })
         .collect();
+    for (pid, port, project, tool, seconds, memory) in [
+        (101, 3000, "/example/studio", "Codex", 5040, 684),
+        (102, 4321, "/example/studio-preview", "Claude", 720, 412),
+    ] {
+        processes.push(
+            json!({"name":"node","project_name":"studio-web","project":project,
+            "pid":pid,"start_ticks":0,"server":"Next.js","owned":true,"tool":tool,
+            "ports":[port],"addresses":[format!("127.0.0.1:{port}")],"running_seconds":seconds,
+            "cpu_percent":0.0,"rss_kib":memory*1024}),
+        );
+    }
     s.history = (0..N)
         .map(|i| {
             let x = i as f64;

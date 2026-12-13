@@ -60,6 +60,7 @@ fn detect(pid: u32, name: &str) -> Option<&'static str> {
 pub fn annotate(processes: &mut [Value]) {
     let mut parents = HashMap::new();
     let mut tools = HashMap::new();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut ports = listeners();
     for p in processes.iter() {
         let pid = p["pid"].as_u64().unwrap() as u32;
@@ -94,6 +95,15 @@ pub fn annotate(processes: &mut [Value]) {
         }
         if !p["tool"].is_null() || !p["ports"].is_null() {
             if let Ok(dir) = fs::read_link(format!("/proc/{pid}/cwd")) {
+                if dir.starts_with("/proc")
+                    || dir.starts_with("/sys")
+                    || home.as_ref() == Some(&dir)
+                {
+                    continue;
+                }
+                if p["project"].is_null() && dir.join(".git").exists() {
+                    p["workspace"] = Value::from(dir.to_string_lossy().to_string());
+                }
                 if let Some(name) = dir.file_name() {
                     p["folder"] = Value::from(name.to_string_lossy().to_string())
                 }
@@ -178,6 +188,24 @@ fn identify(p: &mut Value, pid: u32) {
             .is_ok_and(|m| m.uid() == rustix::process::getuid().as_raw()),
     );
     p["server"] = Value::from(kind);
+    if can_stop(p)
+        && let Some(path) = project
+    {
+        // Only retain the display name. Never run project scripts to identify a server.
+        let file = path.join("package.json");
+        if file
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 262144)
+            && let Ok(data) = fs::read(file)
+            && let Ok(manifest) = serde_json::from_slice::<Value>(&data)
+            && let Some(name) = manifest["name"].as_str()
+            && !name.is_empty()
+            && name.len() <= 128
+            && !name.chars().any(char::is_control)
+        {
+            p["project_name"] = Value::from(name);
+        }
+    }
 }
 fn verified_process(p: &Value) -> Result<(rustix::fd::OwnedFd, u32), &'static str> {
     use rustix::process::{Pid, PidfdFlags, getuid, pidfd_open};

@@ -43,7 +43,7 @@ The [installer](https://github.com/hapwi/hapmon/releases/latest/download/install
 
 | View | What you can do |
 | --- | --- |
-| **1 · AI activity** | Expand a tool to see child processes, CPU, resident memory, the working directory name and listening TCP ports. Compare AI CPU with the whole machine. |
+| **1 · AI activity** | Find development servers by project, port, tool and running time. Select the project name to open its folder. Expand a tool for resource totals by role, then choose Processes for individual IDs. |
 | **2 · Storage** | Find large app folders, local models, project builds, linked worktrees and shared caches. Open the folder or review eligible cleanup actions. |
 | **3 · Processes** | Click CPU or Memory to sort. Choose **With windows** to show only rows with a ↗ arrow. Click a row to focus its window. |
 | **4 · Windows** | Focus a window or choose **×** to review closing it. **End the whole process** sends SIGTERM after checking ownership, start time and all mapped windows sharing the process. |
@@ -55,7 +55,9 @@ Search the current view by app, tool, PID, port, project, path or branch. The pr
 
 Press **C** or click **Compact** to request a small floating, pinned window on recent Hyprland. Use your compositor’s floating and pin controls to return to tiled mode. Narrow windows show a condensed layout.
 
-For example, if your fans spin up during a coding session, expand Codex and look for a busy compiler or a local server. If disk space stays low after the build, check **Storage → Builds** for the project’s target directory. A large folder can still contain useful work.
+For example, an agent can start a preview on port 4321 while a second copy runs on port 3000. **Development servers** groups matching package names and shows their combined resident memory. Matching names do not prove that the code is identical or that either server is idle. Compare the port, folder, branch and running time before stopping a server. The age is the process lifetime.
+
+Select a server’s project name to open its folder. In wide windows, **Builds** links to scanned build folders for that project. Stopping a server leaves the files in place. Storage cleanup is a separate review.
 
 ### How attribution works
 

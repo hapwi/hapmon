@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-13
+
+### New
+
+- AI activity and Apps group development servers with the same package name and show their combined memory use. Each server lists its port, running time and available project or worktree details, with separate controls to open the folder or stop the server.
+- Servers with recognized build folders link directly to their storage usage.
+
+### Improved
+
+- Expanding an AI tool groups its processes by role and project. Individual process IDs, app windows and storage are available from the same panel.
+- Storage lists align dates and sizes in columns. Build folders in recognized worktrees show the repository and branch.
+- The sidebar, tabs and tables use consistent spacing and more compact controls.
+
+### Fixed
+
+- Hover highlights stay inside rounded panels, and system folders such as fdinfo no longer appear as project names.
+
 ## 0.5.0 - 2026-12-13
 
 ### New
