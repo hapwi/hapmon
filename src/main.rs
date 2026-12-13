@@ -31,6 +31,7 @@ struct State {
     data: Value,
     history: Vec<[Option<f64>; 4]>,
     dash: dashboard::Dashboard,
+    updater: update::Updater,
     memory: bool,
     with_windows: bool,
     ordering: Value,
@@ -56,6 +57,7 @@ fn init() -> State {
         data: Value::Null,
         history: vec![],
         dash: dashboard::Dashboard::new(),
+        updater: update::Updater::new(),
         memory: false,
         with_windows: false,
         ordering: Value::Null,
@@ -68,9 +70,14 @@ fn init() -> State {
     }
 }
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let ui_changed = s.dash.poll();
-    if s.dash.busy || s.dash.scanning || s.dash.loading > 0 {
+    let ui_changed = s.dash.poll() | s.updater.poll(t, tx);
+    if s.dash.busy {
+        tx.wake_after(Duration::from_millis(80));
+    } else if s.dash.scanning || s.dash.loading > 0 || s.dash.showing_success() {
         tx.wake_after(Duration::from_millis(300));
+    }
+    if matches!(s.updater.phase, update::Phase::Installing) {
+        return ui_changed;
     }
     if s.paused {
         return ui_changed;
@@ -116,7 +123,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     tx.wake_after(Duration::from_secs_f64(if changed {
-        (s.next - t).max(0.01)
+        (s.next - t).clamp(0.01, 1.)
     } else {
         0.1
     }));
@@ -355,19 +362,36 @@ fn focus_row(line: El, win: Option<&Value>) -> El {
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
-    let rail = if width >= 850. {
+    let rail = if cx.window_size().1 < 370. {
+        0.
+    } else if width >= 760. {
         178.
     } else if width >= 690. {
         66.
     } else {
         0.
     };
+    if matches!(
+        s.updater.phase,
+        update::Phase::Installing | update::Phase::Restart
+    ) {
+        return col()
+            .key("updating")
+            .w_full()
+            .h_full()
+            .center()
+            .gap(10.)
+            .fill(Color::srgb(BG))
+            .child(design::spinner(24.))
+            .child(label("Updating Hapmon…", 18., 600., INK))
+            .child(label("Hapmon will reopen automatically.", 13., 450., FAINT));
+    }
     let body = content(s, width - rail, rail == 0., cx.window_size().1);
     if rail > 0. {
         row()
             .w_full()
             .h_full()
-            .child(design::rail(s, rail))
+            .child(design::rail(s, rail, cx.window_size().1))
             .child(body)
     } else {
         body
@@ -419,6 +443,9 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
     }
     if tiny {
         header = dashboard::nav(s, true).w_full().child(space());
+    }
+    if compact && let Some(pill) = design::update_pill(s, false) {
+        header = header.child(pill);
     }
     header =
         header.child(button(if s.paused { "Resume" } else { "Pause" }, false).on_press(toggle));

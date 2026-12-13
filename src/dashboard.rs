@@ -10,12 +10,16 @@ pub enum Update {
     History(PathBuf, Option<String>, History),
     Signal(String),
     Scan,
+    Progress(PathBuf, String),
+    Removed(PathBuf),
+    Measured(PathBuf, (u64, u64), u64, bool),
+    MeasuredAll,
     Trash(
         Result<Vec<storage::TrashItem>, &'static str>,
         Option<&'static str>,
     ),
     Review(Result<(Vec<Plan>, Vec<String>), String>),
-    Done(String, Vec<std::path::PathBuf>),
+    Done(String, String, Vec<PathBuf>),
 }
 pub struct Dashboard {
     pub page: usize,
@@ -32,6 +36,10 @@ pub struct Dashboard {
     pub status: String,
     armed: bool,
     pub scanning: bool,
+    refreshing: Option<Vec<Disk>>,
+    removed_during_scan: Vec<PathBuf>,
+    active: Option<PathBuf>,
+    success: Option<(String, std::time::Instant)>,
     pub notice: String,
     pub busy: bool,
     pub tx: mpsc::Sender<Update>,
@@ -61,6 +69,10 @@ impl Dashboard {
             status: String::new(),
             armed: false,
             scanning: false,
+            refreshing: None,
+            removed_during_scan: vec![],
+            active: None,
+            success: None,
             notice: String::new(),
             busy: false,
             tx,
@@ -73,12 +85,19 @@ impl Dashboard {
             segment: None,
         }
     }
+    pub fn showing_success(&self) -> bool {
+        self.success.is_some()
+    }
     fn load_trash(&mut self, empty: bool) {
         if self.busy || (empty && !self.trash_confirm) {
             return;
         }
         self.trash_confirm = false;
-        let entries = self.trash.take().unwrap_or_default();
+        let entries = if empty {
+            self.trash.take().unwrap_or_default()
+        } else {
+            vec![]
+        };
         self.busy = true;
         self.notice = if empty {
             "Emptying Trash…"
@@ -101,9 +120,9 @@ impl Dashboard {
             return;
         }
         self.scanning = true;
-        self.selected.clear();
-        self.disks.clear();
-        self.history.clear();
+        self.success = None;
+        self.refreshing = (!self.disks.is_empty()).then(Vec::new);
+        self.removed_during_scan.clear();
         self.pending.clear();
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -113,12 +132,79 @@ impl Dashboard {
             let _ = tx.send(Update::Scan);
         });
     }
+    fn remeasure(&mut self, paths: &[PathBuf]) {
+        let parents: Vec<_> = self
+            .disks
+            .iter()
+            .filter(|d| paths.iter().any(|path| path.starts_with(&d.path)))
+            .map(|d| (d.path.clone(), d.identity))
+            .collect();
+        if parents.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        self.loading += 1;
+        thread::spawn(move || {
+            for (path, id) in parents {
+                if let Some((size, partial)) = storage::measure(&path) {
+                    let _ = tx.send(Update::Measured(path, id, size, partial));
+                }
+            }
+            let _ = tx.send(Update::MeasuredAll);
+        });
+    }
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .success
+            .as_ref()
+            .is_some_and(|(_, start)| start.elapsed().as_secs() >= 4)
+        {
+            self.success = None;
+            changed = true;
+        }
         while let Ok(update) = self.rx.try_recv() {
             changed = true;
             match update {
-                Update::Item(d) => self.disks.push(d),
+                Update::Item(d) => {
+                    if !self
+                        .removed_during_scan
+                        .iter()
+                        .any(|p| d.path.starts_with(p))
+                    {
+                        if let Some(batch) = &mut self.refreshing {
+                            batch.push(d);
+                        } else {
+                            self.disks.push(d);
+                        }
+                    }
+                }
+                Update::Measured(path, id, bytes, partial) => {
+                    if let Some(d) = self
+                        .disks
+                        .iter_mut()
+                        .find(|d| d.path == path && d.identity == id)
+                    {
+                        d.bytes = bytes;
+                        d.partial = partial;
+                    }
+                }
+                Update::MeasuredAll => self.loading = self.loading.saturating_sub(1),
+                Update::Progress(path, message) => {
+                    self.active = Some(path);
+                    self.notice = message;
+                }
+                Update::Removed(path) => {
+                    self.selected.remove(&path);
+                    self.history.remove(&path);
+                    self.disks.retain(|d| !d.path.starts_with(&path));
+                    if let Some(batch) = &mut self.refreshing {
+                        batch.retain(|d| !d.path.starts_with(&path));
+                    }
+                    if self.scanning {
+                        self.removed_during_scan.push(path);
+                    }
+                }
                 Update::History(path, head, message) => {
                     self.loading = self.loading.saturating_sub(1);
                     if self.disks.iter().any(|d| d.path == path && d.head == head) {
@@ -137,8 +223,30 @@ impl Dashboard {
                         .into();
                     self.trash = result.ok();
                 }
-                Update::Scan => self.scanning = false,
+                Update::Scan => {
+                    self.scanning = false;
+                    if let Some(batch) = self.refreshing.take() {
+                        self.history.retain(|path, _| {
+                            batch.iter().any(|d| {
+                                &d.path == path
+                                    && self.disks.iter().any(|old| {
+                                        old.path == d.path
+                                            && old.head == d.head
+                                            && old.kind == d.kind
+                                    })
+                            })
+                        });
+                        self.selected
+                            .retain(|path| batch.iter().any(|d| &d.path == path));
+                        self.disks = batch;
+                    }
+                    let paths = std::mem::take(&mut self.removed_during_scan);
+                    if !paths.is_empty() {
+                        self.remeasure(&paths);
+                    }
+                }
                 Update::Review(result) => {
+                    self.active = None;
                     self.busy = false;
                     self.armed = false;
                     self.delete_branch.clear();
@@ -163,12 +271,16 @@ impl Dashboard {
                         }
                     }
                 }
-                Update::Done(message, paths) => {
+                Update::Done(message, errors, paths) => {
+                    if !self.scanning {
+                        self.remeasure(&paths);
+                    }
                     self.busy = false;
-                    self.disks
-                        .retain(|d| !paths.iter().any(|p| d.path.starts_with(p)));
-                    self.selected.clear();
-                    self.notice = message;
+                    self.active = None;
+                    self.notice = errors;
+                    if !message.is_empty() {
+                        self.success = Some((message, std::time::Instant::now()));
+                    }
                 }
             }
         }
@@ -182,12 +294,18 @@ impl Dashboard {
             return;
         }
         self.busy = true;
-        self.notice = "Checking selected folders…".into();
+        self.success = None;
+        self.notice = "Checking folders…".into();
         let tx = self.tx.clone();
         thread::spawn(move || {
             let mut plans = Vec::new();
             let mut blocked = Vec::new();
-            for d in items {
+            let total = items.len();
+            for (i, d) in items.into_iter().enumerate() {
+                let _ = tx.send(Update::Progress(
+                    d.path.clone(),
+                    format!("Checking folder {} of {total}", i + 1),
+                ));
                 let name = folder(&d);
                 match Plan::inspect(d) {
                     Ok(plan) => plans.push(plan),
@@ -213,26 +331,49 @@ impl Dashboard {
         let plans = std::mem::take(&mut self.pending);
         let delete = std::mem::take(&mut self.delete_branch);
         self.busy = true;
-        self.notice = "Cleaning selected folders…".into();
+        self.notice = "Preparing cleanup…".into();
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let mut done = vec![];
+            let total = plans.len();
+            let (verb, past) = match plans[0].action {
+                Action::Trash => ("Moving to Trash", "Moved to Trash"),
+                Action::Cache => ("Clearing cache", "Cleared"),
+                Action::Checkout { .. } => ("Removing project copy", "Removed"),
+            };
+            let mut done = 0;
+            let mut affected = vec![];
             let mut errors = vec![];
-            for plan in plans {
-                match plan.execute(delete.contains(&plan.disk.path)) {
-                    Ok(()) => done.push(plan.disk.path),
-                    Err(e) => errors.push(format!("{} — {e}", plan.disk.kind)),
+            for (i, plan) in plans.into_iter().enumerate() {
+                let d = &plan.disk;
+                let title = if d.subject.is_empty() {
+                    d.kind.as_str()
+                } else {
+                    d.subject.as_str()
+                };
+                let _ = tx.send(Update::Progress(
+                    d.path.clone(),
+                    format!("{verb}  ·  {} of {total}  ·  {title}", i + 1),
+                ));
+                let result = plan.execute(delete.contains(&d.path));
+                affected.push(d.path.clone());
+                if matches!(d.path.try_exists(), Ok(false)) {
+                    let _ = tx.send(Update::Removed(d.path.clone()));
+                    if result.is_ok() {
+                        done += 1;
+                    }
+                } else if result.is_ok() {
+                    errors.push(format!("{} is still present or was recreated.", d.kind));
+                }
+                if let Err(e) = result {
+                    errors.push(format!("{} — {e}", d.kind));
                 }
             }
-            let message = if errors.is_empty() {
-                format!(
-                    "Cleaned {} folder(s). Rescan to refresh overlapping sizes.",
-                    done.len()
-                )
+            let message = if done == 0 {
+                String::new()
             } else {
-                format!("{} completed. {}", done.len(), errors.join("  "))
+                format!("{past}  ·  {}", count(done, "folder", "folders"))
             };
-            let _ = tx.send(Update::Done(message, done));
+            let _ = tx.send(Update::Done(message, errors.join("\n"), affected));
         });
     }
     pub fn reviewing(&self) -> bool {
@@ -300,12 +441,15 @@ impl Dashboard {
         self.stop = None;
         self.status.clear();
         self.page = page;
+        self.success = None;
         self.chart = None;
         self.segment = None;
         self.trash_confirm = false;
         self.hovered = false;
         self.pending.clear();
-        self.notice.clear()
+        if !self.busy {
+            self.notice.clear()
+        }
     }
 }
 fn bytes(n: u64) -> String {
@@ -668,6 +812,17 @@ fn history_view(history: &History) -> El {
     }
     block.child(note(&history.summary, FAINT))
 }
+fn progress(message: &str) -> El {
+    row()
+        .key("folder-progress")
+        .w_full()
+        .h(36.)
+        .gap(10.)
+        .center_y()
+        .child(el().w(0.))
+        .child(design::spinner(17.))
+        .child(label(message, 13., 500., SILVER).w(0.).grow(1.))
+}
 fn storage_summary(
     dash: &Dashboard,
     w: f32,
@@ -712,18 +867,15 @@ fn storage_summary(
         .gap(12.)
         .child(label(title, 16., 600., INK).w(0.).grow(1.))
         .child(label(detail, 12., 500., FAINT));
-    if dash.busy || (!trash && dash.scanning) {
-        summary = summary.child(label(
-            if dash.busy {
-                "Working…"
-            } else {
-                "Scanning…"
-            },
-            12.,
-            500.,
-            FAINT,
-        ));
-    } else if !dash.trash_confirm {
+    if !trash && dash.scanning && !dash.busy {
+        summary = summary.child(
+            row()
+                .center_y()
+                .gap(7.)
+                .child(design::spinner(16.))
+                .child(label("Scanning", 12., 500., FAINT)),
+        );
+    } else if !dash.trash_confirm && !dash.busy {
         summary = summary.child(
             storage_action(
                 if w < 450. { "" } else { "Refresh" },
@@ -848,8 +1000,12 @@ fn trash_view(dash: &Dashboard, mut content: El, w: f32) -> El {
             );
         }
     }
-    content = content.child(actions);
-    if !dash.notice.is_empty() {
+    content = content.child(if dash.busy {
+        progress(&dash.notice)
+    } else {
+        actions
+    });
+    if !dash.busy && !dash.notice.is_empty() {
         content = content.child(note(&dash.notice, FAINT));
     }
     let mut list = col().w_full().gap(6.);
@@ -928,6 +1084,7 @@ fn disk_view(s: &State, w: f32) -> El {
                 s.dash.trash_confirm = false;
                 s.dash.segment = None;
                 s.dash.tab = i;
+                s.dash.success = None;
                 s.dash.query = TextEdit::new("");
                 s.dash.selected.clear();
                 s.dash.notice.clear();
@@ -996,7 +1153,9 @@ fn disk_view(s: &State, w: f32) -> El {
         groups.into_iter().collect(),
         false,
     ));
-    if dash.tab != 0 && !dash.busy {
+    if dash.busy {
+        content = content.child(progress(&dash.notice));
+    } else if dash.tab != 0 {
         let visible: Vec<_> = items
             .iter()
             .filter(|d| eligible(d))
@@ -1020,6 +1179,7 @@ fn disk_view(s: &State, w: f32) -> El {
             )
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.instant();
+                s.dash.success = None;
                 for p in &visible {
                     if all {
                         s.dash.selected.remove(p);
@@ -1030,7 +1190,16 @@ fn disk_view(s: &State, w: f32) -> El {
             }),
         );
         actions = actions.child(space());
-        if !chosen.is_empty() {
+        if let Some((message, _)) = &dash.success {
+            actions = actions.child(
+                row()
+                    .key("cleanup-complete")
+                    .center_y()
+                    .gap(6.)
+                    .child(design::icon("M5 12L10 17L19 7", MINT, 17.))
+                    .child(label(message, 12., 550., MINT)),
+            );
+        } else if !chosen.is_empty() {
             let size = bytes(chosen.iter().map(|d| d.bytes).sum());
             if w > 420. {
                 actions = actions.child(label(
@@ -1051,16 +1220,16 @@ fn disk_view(s: &State, w: f32) -> El {
         content = content.child(actions);
     }
     let info = match dash.tab {
-        1 => "Builds inside worktrees are also counted there. Review before moving to Trash.",
-        2 => "",
-        3 => {
-            "Clear cached downloads across projects. Installed tools may need to download files again."
+        1 => {
+            "Build files can include local changes that aren’t on GitHub. Review before moving to Trash."
         }
+        2 => "",
+        3 => "Clearing a cache deletes its contents permanently. Apps may download them again.",
         _ => "Includes sessions, models and app data. Open a folder to inspect it.",
     };
-    if !info.is_empty() || !dash.notice.is_empty() {
+    if !info.is_empty() || (!dash.busy && !dash.notice.is_empty()) {
         content = content.child(
-            text(if dash.notice.is_empty() {
+            text(if dash.busy || dash.notice.is_empty() {
                 info.to_owned()
             } else {
                 dash.notice.clone()
@@ -1068,7 +1237,7 @@ fn disk_view(s: &State, w: f32) -> El {
             .w_full()
             .wrap()
             .font(TextStyle::new(13., 500.))
-            .color(Color::srgb(if dash.notice.is_empty() {
+            .color(Color::srgb(if dash.busy || dash.notice.is_empty() {
                 FAINT
             } else {
                 GOLD
@@ -1076,6 +1245,18 @@ fn disk_view(s: &State, w: f32) -> El {
         );
     }
     let mut list = col().w_full().gap(3.);
+    if items.is_empty() && !dash.scanning && !dash.busy {
+        list = list.child(label(
+            if !dash.query.text.is_empty() {
+                "No matching folders"
+            } else {
+                "No folders in this category"
+            },
+            13.,
+            450.,
+            FAINT,
+        ));
+    }
     for d in items {
         let parent = if let Some(repo) = &d.repo {
             repo.file_name()
@@ -1131,31 +1312,55 @@ fn disk_view(s: &State, w: f32) -> El {
                 .child(label(format!("{title} · {}", d.kind), 14., 600., INK))
                 .child(label(folder(d), 12., 450., FAINT));
         }
+        let working = dash.active.as_ref() == Some(&d.path);
         let chosen = dash.selected.contains(&d.path);
         let expanded = dash.details.as_ref() == Some(&d.path);
         let mut item = col()
             .key(format!("folder-{}", d.path.display()))
+            .transition(
+                rune::Transition::asymmetric(
+                    rune::Transition::identity(),
+                    rune::Transition::offset(0., -5.).combined(rune::Transition::opacity()),
+                )
+                .hold_layout(),
+            )
             .w_full()
             .padding(10.)
             .radius(9.)
-            .fill(Color::srgb(if expanded {
+            .fill(Color::srgb(if working {
+                0x212930
+            } else if expanded {
                 0x24262a
             } else if chosen {
                 PANEL
             } else {
                 BG
             }));
-        if !expanded {
+        if !expanded && !working {
             item = item.hover_fill(Color::srgb(if chosen { 0x282a2e } else { 0x202225 }));
         }
         let mut line = row().w_full().center_y().gap(12.);
-        if eligible(d) {
+        if working {
+            line = line.child(design::icon(
+                if dash.notice.starts_with("Checking") {
+                    "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21"
+                } else {
+                    "M4 7H20 M9 7V4H15V7 M6 7L7 20H17L18 7 M10 11V16 M14 11V16"
+                },
+                BLUE,
+                16.,
+            ));
+        } else if eligible(d) {
             let path = d.path.clone();
             line = line.child(
                 design::toggle("", chosen)
                     .label(format!("Select {}", folder(d)))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if s.dash.busy {
+                            return;
+                        }
                         tx.instant();
+                        s.dash.success = None;
                         if !s.dash.selected.remove(&path) {
                             s.dash.selected.insert(path.clone());
                         }
@@ -1385,21 +1590,17 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
             .child(label(format!("{cpu:.1}%"), 14., 500., INK).w(64.))
             .child(label(bytes(mem * 1024), 14., 500., INK).w(84.));
         if w > 540. {
-            head = head.child(
+            head = head.child(if disk == 0 && s.dash.scanning {
+                row().w(88.).center_y().child(design::spinner(14.))
+            } else {
                 label(
-                    if disk > 0 {
-                        bytes(disk)
-                    } else if s.dash.scanning {
-                        "Scanning".into()
-                    } else {
-                        "—".into()
-                    },
+                    if disk > 0 { bytes(disk) } else { "—".into() },
                     14.,
                     500.,
                     FAINT,
                 )
-                .w(88.),
-            )
+                .w(88.)
+            })
         }
         let mut panel = col()
             .key(format!("tool-{name}"))

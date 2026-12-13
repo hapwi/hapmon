@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-13
+
+### New
+
+- Hapmon downloads verified updates in the background. The blue arrow in the sidebar lets you install the update and reopen the app with one click.
+- Background checks can be disabled for a session with `HAPMON_NO_UPDATE=1`.
+
+### Improved
+
+- The sidebar groups related views together and shows uptime and the installed version in the footer.
+- Storage keeps the list visible during refresh. Cleanup highlights the current folder and updates affected totals as the batch finishes.
+- Worktree scans read branch details together for each project.
+
 ## 0.3.0 - 2026-12-13
 
 ### New

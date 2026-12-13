@@ -15,13 +15,18 @@ Open **Hapmon** from your app launcher or run `~/.local/bin/hapmon`.
 
 ## Update
 
+The installed app checks GitHub for stable releases at startup and every six hours. It downloads and verifies a newer package in the background. A **blue arrow** appears at the bottom of the sidebar when the update is ready. In compact mode, look beside Pause. Click **Update** to install it and reopen Hapmon automatically. Finish any cleanup or review first.
+
+Prefer manual updates? Launch with `HAPMON_NO_UPDATE=1 hapmon` to disable background checks for that session. From the terminal, run
+
 ```sh
 hapmon update
 ```
 
-Hapmon checks GitHub for a newer stable release. If one is available, it downloads the package, verifies its SHA-256 checksum and installs it for your user. Reopen the app to use the new version. If you’re already up to date, nothing changes.
+The terminal command installs the latest stable release for your user after verifying its SHA-256 checksum. Reopen any running copy after a terminal update. If you’re already up to date, nothing changes.
 
 - **Check only** with `hapmon update --check`.
+- **On v0.3?** Run `hapmon update` once to get in-app updates.
 - **Upgrading from v0.1 or v0.2?** Run the [install command](#install) once to get the updater.
 - **Command not found?** Use `~/.local/bin/hapmon update` if your shell doesn’t include `~/.local/bin` on its search path.
 
@@ -72,7 +77,7 @@ Open **Storage** and hover over a colored segment to see its name, size and shar
 - **Shared** · Clear one or several npm, pnpm, Bun, uv, Playwright or Cargo cache directories. This bypasses Trash and can break offline installs. Shared links can reduce the space recovered.
 - **Tools** · Open app data and models for inspection. No automatic removal.
 
-The scan checks known tool paths, repositories directly under `~/github`, linked worktrees under your home directory or `/tmp`, and T3 scratch folders. **Refresh** updates sizes. Build folders can also appear in worktree totals, so adding tabs together can double-count files. Trash sizes measure allocated disk space. Shared files can reduce the space actually recovered.
+The scan checks known tool paths, repositories directly under `~/github`, linked worktrees under your home directory or `/tmp`, and T3 scratch folders. **Refresh** keeps your last results visible while scanning. After cleanup, removed folders disappear and Hapmon remeasures affected parent folders automatically. Build folders can also appear in worktree totals, so adding tabs together can double-count files. Trash sizes measure allocated disk space. Shared files can reduce the space actually recovered.
 
 ### Which change does a worktree belong to?
 

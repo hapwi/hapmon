@@ -31,29 +31,24 @@ pub struct Disk {
     pub subject: String,
     pub upstream: Option<String>,
 }
-impl Disk {
-    pub fn read_history(&mut self) {
-        if let Some(log) = git(&self.path, &["log", "-1", "--format=%H%x00%cI%x00%s"]) {
-            let mut fields = log.trim_end().split('\0');
-            self.head = fields.next().map(str::to_owned);
-            self.commit_date = fields.next().map(str::to_owned);
-            self.subject = fields.next().unwrap_or_default().to_owned();
-        }
-        self.upstream = git(
-            &self.path,
-            &[
-                "for-each-ref",
-                "--format=%(upstream:remotename) %(upstream:remoteref)",
-                &format!("refs/heads/{}", self.kind),
-            ],
-        )
-        .and_then(|s| {
-            s.lines()
-                .next()?
-                .strip_prefix("origin refs/heads/")
-                .map(str::to_owned)
-        });
+// Read all linked branch tips in one Git process per repository.
+fn worktree_history(root: &Path, names: &[&str]) -> std::collections::HashMap<String, String> {
+    if names.is_empty() {
+        return Default::default();
     }
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname:lstrip=2)%00%(objectname)%00%(committerdate:iso-strict)%00%(subject)%00%(upstream:remotename) %(upstream:remoteref)",
+    ];
+    args.extend_from_slice(names);
+    git(root, &args)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (name, fields) = line.split_once('\0')?;
+            Some((name.to_owned(), fields.to_owned()))
+        })
+        .collect()
 }
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
@@ -73,7 +68,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8(out.stdout).ok())?
 }
-fn measure(path: &Path) -> Option<(u64, bool)> {
+pub(crate) fn measure(path: &Path) -> Option<(u64, bool)> {
     let out = Command::new("du")
         .args(["-sx", "-B1", "--"])
         .arg(path)
@@ -181,6 +176,12 @@ pub fn scan(mut emit: impl FnMut(Disk)) {
             let Some(list) = git(&root, &["worktree", "list", "--porcelain", "-z"]) else {
                 continue;
             };
+            let names: Vec<_> = list
+                .split("\0\0")
+                .skip(1)
+                .filter_map(|block| block.split('\0').find_map(|f| f.strip_prefix("branch ")))
+                .collect();
+            let history = worktree_history(&root, &names);
             for block in list.split("\0\0").skip(1) {
                 let Some(raw) = block
                     .split('\0')
@@ -202,7 +203,22 @@ pub fn scan(mut emit: impl FnMut(Disk)) {
                     .unwrap_or("Detached HEAD");
                 if let Some(mut disk) = item("Worktrees", name, path.clone()) {
                     disk.repo = Some(root.clone());
-                    disk.read_history();
+                    let fallback;
+                    let fields = if let Some(fields) = history.get(name) {
+                        fields.as_str()
+                    } else {
+                        fallback = git(&path, &["log", "-1", "--format=%H%x00%cI%x00%s"])
+                            .unwrap_or_default();
+                        fallback.trim_end()
+                    };
+                    let mut fields = fields.split('\0');
+                    disk.head = fields.next().filter(|s| !s.is_empty()).map(str::to_owned);
+                    disk.commit_date = fields.next().map(str::to_owned);
+                    disk.subject = fields.next().unwrap_or_default().to_owned();
+                    disk.upstream = fields
+                        .next()
+                        .and_then(|v| v.strip_prefix("origin refs/heads/"))
+                        .map(str::to_owned);
                     emit(disk);
                     projects.push(path);
                 }
