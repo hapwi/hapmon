@@ -1,25 +1,29 @@
 #![forbid(unsafe_code)]
+mod activity;
+mod dashboard;
+mod design;
 mod monitor;
 mod preview;
+mod storage;
 use monitor::Monitor;
 use rune::{AppSpec, Color, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use serde_json::Value;
 use std::{sync::mpsc, thread, time::Duration};
 
-const BG: u32 = 0x101115;
-const PANEL: u32 = 0x1b1d24;
+const BG: u32 = 0x0f1016;
+const PANEL: u32 = 0x191b23;
 const LINE: u32 = 0x2b2e37;
 const INK: u32 = 0xf0f5ef;
 const FAINT: u32 = 0xa0a5b4;
-const MINT: u32 = 0xaff582;
+const MINT: u32 = 0x64d9b4;
 const SKY: u32 = 0x88bdfc;
 const GOLD: u32 = 0xf5c486;
 const N: usize = 48;
 
 struct State {
     data: Value,
-    history: Vec<[Option<f64>; 3]>,
-    windows: bool,
+    history: Vec<[Option<f64>; 4]>,
+    dash: dashboard::Dashboard,
     memory: bool,
     paused: bool,
     error: Option<&'static str>,
@@ -41,7 +45,7 @@ fn init() -> State {
     State {
         data: Value::Null,
         history: vec![],
-        windows: false,
+        dash: dashboard::Dashboard::new(),
         memory: false,
         paused: false,
         error: None,
@@ -51,14 +55,18 @@ fn init() -> State {
     }
 }
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let ui_changed = s.dash.poll();
+    if s.dash.busy {
+        tx.wake_after(Duration::from_millis(300));
+    }
     if s.paused {
-        return false;
+        return ui_changed;
     }
     if t >= s.next {
         let _ = s.request.try_send(());
         s.next = t + 1.;
     }
-    let mut changed = false;
+    let mut changed = ui_changed;
     while let Ok(result) = s.rx.try_recv() {
         changed = true;
         match result {
@@ -69,9 +77,21 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     d["cpu_percent"].as_f64(),
                     Some(100. * d["used_gib"].as_f64().unwrap() / d["total_gib"].as_f64().unwrap()),
                     d["gpu"]["percent"].as_f64(),
+                    d["cpu_percent"].as_f64().map(|_| {
+                        d["processes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|p| !p["tool"].is_null())
+                            .filter_map(|p| p["cpu_percent"].as_f64())
+                            .sum()
+                    }),
                 ]);
                 if s.history.len() > N {
                     s.history.remove(0);
+                }
+                if s.data.is_null() {
+                    s.dash.scan();
                 }
                 s.data = d;
             }
@@ -183,31 +203,42 @@ fn focus(address: &str) -> El {
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
-    let compact = width < 690.;
-    let pad = if compact { 14. } else { 28. };
+    let rail = if width >= 1000. {
+        172.
+    } else if width >= 690. {
+        66.
+    } else {
+        0.
+    };
+    let body = content(s, width - rail, rail == 0.);
+    if rail > 0. {
+        row()
+            .w_full()
+            .h_full()
+            .child(design::rail(s, rail))
+            .child(body)
+    } else {
+        body
+    }
+}
+fn content(s: &State, width: f32, compact: bool) -> El {
+    let pad = if compact { 14. } else { 26. };
     let w = (width - 2. * pad).max(230.);
     let d = &s.data;
     let gpu = &d["gpu"];
-    let up = d["uptime_seconds"].as_u64().unwrap_or(0);
-    let mut logo = row().gap(3.).center_y();
-    for h in [10., 21., 15., 26., 12.] {
-        logo = logo.child(el().size(4., h).radius(2.).fill(Color::srgb(MINT)))
-    }
     let mut header = row()
         .w_full()
         .center_y()
         .gap(12.)
-        .child(logo)
-        .child(label("Hapmon", 23., 700., INK))
+        .child(label(
+            ["AI activity", "Storage", "Processes", "Windows"][s.dash.page],
+            if compact { 21. } else { 26. },
+            680.,
+            INK,
+        ))
         .child(space());
     if !compact {
         header = header
-            .child(label(
-                format!("Uptime  {}h {:02}m", up / 3600, up / 60 % 60),
-                13.,
-                500.,
-                FAINT,
-            ))
             .child(el().size(6., 6.).radius(3.).fill(Color::srgb(
                 if s.paused || s.error.is_some() {
                     GOLD
@@ -230,10 +261,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 INK,
             ));
     }
+    if !compact {
+        header = header.child(button("Compact", false).on_press(|_: &mut State| compact_window()));
+    }
     header =
         header.child(button(if s.paused { "Resume" } else { "Pause" }, false).on_press(toggle));
     let mut root = col()
-        .w_full()
+        .w(width)
         .h_full()
         .fill(Color::srgb(BG))
         .padding(pad)
@@ -291,20 +325,34 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     rows.sort_by(|a, b| score(b).total_cmp(&score(a)));
     let peak = rows.first().map(|p| score(p)).unwrap_or(0.).max(0.01);
     let wins = d["windows"].as_array();
-    let mut controls = row()
-        .center_y()
-        .gap(6.)
-        .child(button("Processes", !s.windows).on_press(|s: &mut State| s.windows = false))
-        .child(button("Windows", s.windows).on_press(|s: &mut State| s.windows = true))
-        .child(space());
-    if !compact && !s.windows {
+    let mut controls = if compact {
+        dashboard::nav(s, true)
+    } else {
+        row().center_y().gap(6.)
+    }
+    .child(space());
+    if s.dash.page < 2 {
+        if s.dash.page == 0 {
+            root = root.child(if compact {
+                metrics
+            } else {
+                design::overview(s, w)
+            })
+        }
+        if compact {
+            root = root.child(controls)
+        }
+        return root.child(dashboard::view(s, w));
+    }
+    let windows = s.dash.page == 3;
+    if !compact && !windows {
         controls = controls
             .child(label("Sort by", 13., 500., FAINT))
             .child(button("CPU", !s.memory).on_press(|s: &mut State| s.memory = false))
             .child(button("Memory", s.memory).on_press(|s: &mut State| s.memory = true));
     }
     root = root.child(metrics);
-    if !s.windows
+    if !windows
         && !compact
         && let Some(p) = rows.first()
         && score(p) > 0.
@@ -334,7 +382,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let wide = w > 580.;
     let mut headings = row().gap(8.).center_y().child(
         label(
-            if s.windows { "Application" } else { "Process" },
+            if windows { "Application" } else { "Process" },
             12.,
             550.,
             FAINT,
@@ -344,7 +392,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if wide {
         headings = headings.child(label("PID", 12., 500., FAINT).w(72.))
     }
-    if s.windows {
+    if windows {
         headings = headings.child(label("Workspace", 12., 500., FAINT).w(90.))
     } else {
         for (name, mem) in [("CPU", false), ("Memory", true)] {
@@ -360,18 +408,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
     }
-    if wide || s.windows {
+    if wide || windows {
         headings = headings.child(el().w(74.))
     }
     let mut table = col().w_full().child(headings).child(el().h(10.));
-    if s.windows {
+    if windows {
         rows = wins.into_iter().flatten().collect()
     }
     if rows.is_empty() {
         table = table.child(label("No mapped Hyprland windows", 14., 500., FAINT))
     }
     for p in rows.into_iter().take(100) {
-        let name = p[if s.windows { "app" } else { "name" }]
+        let name = p[if windows { "app" } else { "name" }]
             .as_str()
             .unwrap_or("—");
         let c =
@@ -396,7 +444,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             );
         }
         line = line.child(label(name, 14., 550., INK).w(0.).grow(1.));
-        if w > 710. && !s.windows {
+        if w > 710. && !windows {
             line = line
                 .child(
                     el().w(132.).h(5.).radius(3.).fill(Color::srgb(LINE)).child(
@@ -411,7 +459,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if wide {
             line = line.child(label(p["pid"].to_string(), 13., 450., FAINT).w(72.))
         }
-        if s.windows {
+        if windows {
             line = line.child(label(p["workspace"].as_str().unwrap_or("—"), 14., 550., SKY).w(90.))
         } else {
             line = line
@@ -434,8 +482,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w(86.),
                 )
         }
-        if wide || s.windows {
-            let win = if s.windows {
+        if wide || windows {
+            let win = if windows {
                 Some(p)
             } else {
                 wins.and_then(|a| a.iter().find(|v| v["pid"] == p["pid"]))
@@ -452,7 +500,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     root.child(
         col()
-            .key(if s.windows {
+            .key(if windows {
                 "windows"
             } else if s.memory {
                 "memory"
@@ -473,10 +521,30 @@ fn toggle(s: &mut State) {
 fn key(s: &mut State, e: &KeyEvent, _: &mut Tx) -> bool {
     match &e.key {
         Key::Text(k) if k == " " => toggle(s),
-        Key::Text(k) if k == "1" || k == "2" => s.windows = k == "2",
+        Key::Text(k) if k == "c" => compact_window(),
+        Key::Text(k) if matches!(k.as_str(), "1" | "2" | "3" | "4") => {
+            s.dash.switch(k.parse::<usize>().unwrap() - 1)
+        }
         _ => return false,
     }
     true
+}
+fn compact_window() {
+    thread::spawn(|| {
+        let pid = std::process::id();
+        for action in [
+            r#"float({window="pid:PID",action="on"})"#,
+            r#"resize({window="pid:PID",relative=false,x=420,y=540})"#,
+            r#"pin({window="pid:PID",action="on"})"#,
+        ] {
+            let _ = std::process::Command::new("hyprctl")
+                .args([
+                    "dispatch",
+                    &format!("hl.dsp.window.{}", action.replace("PID", &pid.to_string())),
+                ])
+                .output();
+        }
+    });
 }
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -503,6 +571,6 @@ fn main() {
         scenes: &[("preview", preview::preview)],
         poll: Some(poll),
         on_key: Some(key),
-        ..AppSpec::new("Hapmon", (880., 720.), init, view)
+        ..AppSpec::new("Hapmon", (1080., 800.), init, view)
     });
 }

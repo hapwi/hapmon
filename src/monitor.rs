@@ -102,10 +102,11 @@ impl Monitor {
                 .map(|(_, name)| name)
                 .unwrap_or("unknown");
             processes.push(
-                json!({"pid":pid,"name":name,"rss_kib":pages*self.page_kib,"cpu_percent":cpu}),
+                json!({"pid":pid,"ppid":num(1),"name":name,"rss_kib":pages*self.page_kib,"cpu_percent":cpu}),
             );
         }
         self.ticks = ticks;
+        crate::activity::annotate(&mut processes);
         processes.sort_by_key(|p| std::cmp::Reverse(p["rss_kib"].as_u64()));
         Ok(
             json!({"uptime_seconds":uptime as u64,"cpu_percent":(cpu>=0.).then_some(cpu.min(100.)),

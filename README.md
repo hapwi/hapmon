@@ -1,21 +1,42 @@
 <p align="center"><img src="hapmon.svg" width="64" alt=""></p>
 <h1 align="center">Hapmon</h1>
-<p align="center">See what’s using your Linux desktop’s CPU and memory. Jump to the window behind it.</p>
+<p align="center">Track local AI tools, the processes they start and the disk space their projects use.</p>
 <p align="center"><a href="https://github.com/hapwi/hapmon/releases/latest">Download</a> · <a href="#install">Install</a> · <a href="#build-from-source">Build from source</a> · <a href="#json">JSON</a> · <a href="LICENSE">MIT</a></p>
 
-![Hapmon showing CPU, memory, NVIDIA activity and processes sorted by CPU with sample data](docs/hapmon.png)
+![Hapmon in Rune showing simulated AI activity, memory and tool storage](docs/hapmon.png)
 
-## When your desktop slows down
+## Find out where the resources went
 
-1. Sort by **CPU** to see which process is busy right now. Switch to **Memory** to spot a large resident process.
-2. Hit **Space** to freeze the list before the order changes. The bars compare each row with the top result.
-3. Click **Focus** to open a matching Hyprland window. If a browser or editor worker has no window of its own, press **2** to find the parent app by workspace. Press **1** to return.
+| View | What you can do |
+| --- | --- |
+| **1 · AI activity** | Expand a tool to see child processes, CPU, resident memory, the working directory name and listening TCP ports. Compare AI CPU with the whole machine. |
+| **2 · Storage** | Find large app folders, local models, project builds, linked worktrees and shared caches. Open the folder or review eligible cleanup actions. |
+| **3 · Processes** | Rank all visible processes by CPU or memory. Pause with Space to keep the order stable. |
+| **4 · Windows** | Jump to a mapped Hyprland window by workspace. |
 
-Hapmon samples about once a second and keeps up to 48 readings in memory. Close the window to stop monitoring. No daemon, account or telemetry.
+Press **C** or click **Compact** to request a small floating, pinned window on recent Hyprland. Use your compositor’s floating and pin controls to return to tiled mode. Narrow windows show a condensed layout.
+
+For example, if your fans spin up during a coding session, expand Codex and look for a busy compiler or a local server. If disk space stays low after the build, check **Storage → Builds** for the project’s target directory. A large folder can still contain useful work.
+
+### How attribution works
+
+Hapmon recognizes local processes such as Codex, Claude, ChatGPT, Cursor, T3 Code, OpenCode, Gemini, Copilot, Ollama and LM Studio. A child inherits the closest recognized ancestor. A process is counted once. “Other listeners” shows unassigned TCP listeners separately. Detection is heuristic. Detached workers, custom launchers, remote sessions and browser tabs may be missing or misclassified. Hapmon cannot see cloud compute, token costs or which agent created a file. GPU readings are system-wide.
+
+### Storage and cleanup
+
+The background scan starts at launch. It checks known tool paths, direct repositories under `~/github`, their existing linked worktrees under home or /tmp, and T3 scratch directories. It looks for top-level target, node_modules, .next, .venv and dist folders. Results appear progressively. **Rescan** updates sizes. Age is the folder modification time in days, not proof of inactivity. Builds may also be counted in scratch or worktree totals. Do not add these categories together.
+
+- **Builds** · Review checks for expected project markers, Git ignore rules, tracked files, nested repositories, changed size or identity, and visible processes using the folder. Only recognized target, node_modules and .next folders are eligible. Inspect the path and contents before confirming. The entire folder moves to desktop Trash, including custom files. Restore there if needed. Space is released when Trash is emptied.
+- **Worktrees** · Review rejects locked or detached worktrees, special index flags, ignored or untracked files, local changes and commits not merged into the main checkout’s current HEAD. Confirmation runs Git worktree remove without force. This permanently removes the checkout and worktree metadata, bypassing Trash. The branch stays. Missing checkout paths are skipped.
+- **Tool data and shared caches** · Open for inspection only. Hapmon never deletes sessions, models or shared caches automatically.
+
+Checks repeat at confirmation. Process visibility and filesystem races limit what they can detect. Stop related tasks first and back up anything irreplaceable. No cleanup runs on a timer. Close the window to stop monitoring.
 
 ## Install
 
 The prebuilt archive targets **x86-64 Linux with glibc 2.44 or newer**. Check with `getconf GNU_LIBC_VERSION`. For other Linux builds, use the [source instructions](#build-from-source).
+
+Use a Linux graphical session with a working GPU driver. Hapmon uses GNU coreutils, getconf and Git. Install iproute2 for port detection, xdg-utils for opening folders, findutils and GIO for Trash. On Arch these are available with `sudo pacman -S --needed coreutils git iproute2 xdg-utils findutils glib2`. NVIDIA and Hyprland are optional.
 
 ### 1. Install the collector
 
@@ -84,7 +105,7 @@ hapmon --json | jq '{cpu_percent, used_gib, gpu}'
 hapmon --json | jq '.processes | sort_by(.cpu_percent) | reverse | .[:5]'
 ```
 
-The full output includes process names, PIDs, window addresses, application classes and workspace names. Review it before sharing. Unavailable readings are null.
+The full output includes process names, PIDs, working folder names, ports, window addresses, application classes and workspace names. Review it before sharing. Unavailable readings are null.
 
 ## Reading the numbers
 

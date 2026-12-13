@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Hapmon
-Comment=Monitor system activity and Hyprland windows
+Comment=Track AI processes, project builds and worktrees
 Type=Application
 Exec=hapmon
 Icon=hapmon
