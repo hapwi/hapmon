@@ -50,6 +50,7 @@ pub(super) fn preview(s: &mut State) {
             build: false,
             identity: (0, 0),
             age: 2,
+            last_changed: String::new(),
             head: None,
             commit_date: None,
             subject: String::new(),

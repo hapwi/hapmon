@@ -1,3 +1,4 @@
+pub mod cleanup;
 use std::{
     collections::HashSet,
     fs,
@@ -26,6 +27,7 @@ pub struct Disk {
     pub build: bool,
     pub identity: (u64, u64),
     pub age: u64,
+    pub last_changed: String,
     pub head: Option<String>,
     pub commit_date: Option<String>,
     pub subject: String,
@@ -68,33 +70,34 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8(out.stdout).ok())?
 }
-pub(crate) fn measure(path: &Path) -> Option<(u64, bool)> {
+pub(crate) fn measure(path: &Path) -> Option<(u64, bool, String, u64)> {
+    // GNU du reports the newest modification anywhere in the tree in the same pass.
     let out = Command::new("du")
-        .args(["-sx", "-B1", "--"])
+        .args(["-sx", "-B1", "--time", "--time-style=+%s %F %R", "--"])
         .arg(path)
         .output()
         .ok()?;
-    Some((
-        String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()?,
-        !out.status.success(),
-    ))
+    let output = String::from_utf8_lossy(&out.stdout);
+    let mut fields = output.splitn(3, '\t');
+    let bytes = fields.next()?.parse().ok()?;
+    let (stamp, changed) = fields.next()?.split_once(' ')?;
+    let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs();
+    let days = now.saturating_sub(stamp.parse().ok()?) / 86400;
+    Some((bytes, !out.status.success(), changed.to_owned(), days))
 }
 fn item(tool: &str, kind: &str, path: PathBuf) -> Option<Disk> {
     let m = path.symlink_metadata().ok()?;
     if !m.is_dir() || path.canonicalize().ok()? != path {
         return None;
     }
-    let (bytes, partial) = measure(&path)?;
+    let (bytes, partial, last_changed, age) = measure(&path)?;
     Some(Disk {
         tool: tool.into(),
         kind: kind.into(),
         path,
         bytes,
         partial,
+        last_changed,
         repo: None,
         build: false,
         identity: (m.dev(), m.ino()),
@@ -102,7 +105,7 @@ fn item(tool: &str, kind: &str, path: PathBuf) -> Option<Disk> {
         commit_date: None,
         subject: String::new(),
         upstream: None,
-        age: m.modified().ok()?.elapsed().unwrap_or_default().as_secs() / 86400,
+        age,
     })
 }
 pub fn scan(mut emit: impl FnMut(Disk)) {
@@ -110,9 +113,22 @@ pub fn scan(mut emit: impl FnMut(Disk)) {
         return;
     };
 
+    cleanup::scan(&home, &mut emit);
     let mut projects = Vec::new();
     for (tool, kind, path) in [
         ("Codex", "App data", ".codex"),
+        ("Codex", "Browser data", ".cache/Codex"),
+        ("Tot", "Chats, projects and worktrees", ".local/share/tot"),
+        ("Tot", "Installed versions", ".local/share/tot-desktop"),
+        ("Tot", "Desktop", ".config/tot-desktop"),
+        ("Tot", "Desktop downloads", ".cache/tot-desktop"),
+        ("Tot", "Release builds", ".cache/tot-release-builds"),
+        (
+            "Tot",
+            "Development builds",
+            ".cache/tot-desktop-activity-target",
+        ),
+        ("T3 Code", "Tools", ".t3/tools"),
         ("Codex", "Runtime cache", ".cache/codex-runtimes"),
         ("Codex", "Desktop", ".config/Codex"),
         ("Claude", "App data", ".claude"),
@@ -270,7 +286,12 @@ fn check_folder(d: &Disk) -> Result<(), &'static str> {
         || !m.is_dir()
         || path.canonicalize().ok().as_ref() != Some(path)
         || (m.dev(), m.ino()) != d.identity
-        || measure(path) != Some((d.bytes, false))
+        || !measure(path).is_some_and(|(bytes, partial, changed, age)| {
+            !partial
+                && bytes == d.bytes
+                && (!(d.build || d.tool == "Cleanup") || changed == d.last_changed)
+                && (d.tool != "Cleanup" || age == d.age)
+        })
     {
         return Err("Folder changed or partially readable. Rescan first.");
     }
@@ -344,7 +365,10 @@ pub struct Plan {
 impl Plan {
     pub fn inspect(d: Disk) -> Result<Self, &'static str> {
         check_folder(&d)?;
-        let action = if d.build {
+        let action = if d.tool == "Cleanup" {
+            cleanup::check(&d)?;
+            Action::Trash
+        } else if d.build {
             check_build(&d)?;
             Action::Trash
         } else if d.tool == "Shared" {
@@ -616,7 +640,7 @@ fn trash_sizes() -> std::collections::HashMap<String, u64> {
         };
         if !out.status.success() {
             for (uri, p) in batch {
-                if let Some((n, false)) = measure(p) {
+                if let Some((n, false, _, _)) = measure(p) {
                     sizes.insert(uri.to_string(), n);
                 }
             }
@@ -674,4 +698,46 @@ pub fn empty_trash(reviewed: &[TrashItem]) -> Result<(), &'static str> {
         return Err("Some items could not be removed. Check the Trash again.");
     }
     Ok(())
+}
+
+// Read sizes only on expansion. Keep child totals out of the parent inventory.
+pub fn breakdown(path: &Path) -> Vec<(String, u64)> {
+    let mut rows = Vec::new();
+    if path.canonicalize().ok().as_deref() != Some(path) {
+        return rows;
+    }
+    let Ok(out) = Command::new("du")
+        .args(["-x", "-B1", "-d1", "--null", "--"])
+        .arg(path)
+        .output()
+    else {
+        return rows;
+    };
+    if !out.status.success() {
+        return rows;
+    }
+    for line in out.stdout.split(|b| *b == 0) {
+        let Ok(line) = std::str::from_utf8(line) else {
+            continue;
+        };
+        let Some((size, dir)) = line.split_once('\t') else {
+            continue;
+        };
+        let Ok(size) = size.parse::<u64>() else {
+            continue;
+        };
+        if let Ok(child) = Path::new(dir).strip_prefix(path)
+            && !child.as_os_str().is_empty()
+        {
+            rows.push((child.display().to_string(), size));
+        } else if Path::new(dir) == path {
+            let loose = size.saturating_sub(rows.iter().map(|(_, n)| *n).sum());
+            if loose > 4096 {
+                rows.push(("Files in this folder".into(), loose));
+            }
+        }
+    }
+    rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    rows.truncate(6);
+    rows
 }

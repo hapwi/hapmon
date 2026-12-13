@@ -19,7 +19,10 @@ cp fonts/OFL.txt "$pkg/fonts/"
 sh scripts/bundle-bawk.sh "$pkg/collector"
 podman run --rm --network=none -v "$pkg:/pkg:ro" docker.io/library/ubuntu:24.04 sh -ec '
     HOME=/tmp/test-home; export HOME
-    sh /pkg/install.sh
+    sh /pkg/install.sh </dev/null
+    desktop="$HOME/.local/share/applications/hapmon.desktop"
+    grep -Fxq "[Desktop Entry]" "$desktop"
+    grep -Fxq "Exec=\"$HOME/.local/bin/hapmon\"" "$desktop"
     "$HOME/.local/bin/hapmon" --json >/dev/null
 '
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"

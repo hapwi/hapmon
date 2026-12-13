@@ -260,6 +260,20 @@ pub fn view(s: &State, w: f32) -> El {
         }
     }
     let mut list = col().w_full().gap(4.);
+    let mut header = row()
+        .w_full()
+        .h(30.)
+        .center_y()
+        .gap(8.)
+        .child(el().w(2.))
+        .child(label("Running apps", 14., 600., INK).w(0.).grow(1.));
+    if w > 460. {
+        header = header
+            .child(label("CPU", 12., 500., FAINT).w(62.))
+            .child(label("Memory", 12., 500., FAINT).w(86.))
+            .child(el().w(73.));
+    }
+    list = list.child(header);
     for (name, group) in groups {
         if !s.dash.matches(&name)
             && !group
@@ -347,14 +361,23 @@ pub fn view(s: &State, w: f32) -> El {
             )
             .child(el().h(1.));
     }
-    list = list.child(label("Development servers", 16., 600., INK));
+    list = list
+        .child(el().h(8.))
+        .child(el().w_full().h(1.).fill(Color::srgb(LINE)))
+        .child(el().h(8.))
+        .child(inset_row(label("Development servers", 14., 600., INK)));
     let mut servers: Vec<_> = live
         .values()
         .filter(|p| activity::can_stop(p) && s.dash.matches_process(p))
         .collect();
     servers.sort_by_key(|p| pid(p));
     if servers.is_empty() {
-        list = list.child(label("No matching development servers", 13., 450., FAINT))
+        list = list.child(inset_row(label(
+            "No matching development servers",
+            13.,
+            450.,
+            FAINT,
+        )))
     }
     for p in servers {
         list = list.child(server_row(p, w))

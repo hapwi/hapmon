@@ -1,5 +1,6 @@
 use super::*;
 use crate::github::History;
+use crate::storage::cleanup;
 use crate::storage::{self, Action, Disk, Plan};
 use rune::{TextEdit, text_input};
 use std::{collections::BTreeMap, process::Command};
@@ -9,10 +10,12 @@ pub enum Update {
     Item(Disk),
     History(PathBuf, Option<String>, History),
     Signal(String),
-    Scan,
+    Scan(bool),
     Progress(PathBuf, String),
     Removed(PathBuf),
-    Measured(PathBuf, (u64, u64), u64, bool),
+    Measured(PathBuf, (u64, u64), u64, bool, String, u64),
+    AutoDone(usize, usize, Vec<PathBuf>),
+    Breakdown(PathBuf, Vec<(String, u64)>),
     MeasuredAll,
     Trash(
         Result<Vec<storage::TrashItem>, &'static str>,
@@ -25,6 +28,7 @@ pub struct Dashboard {
     pub page: usize,
     pub hovered: bool,
     pub expanded: String,
+    show_all: bool,
     pub disks: Vec<Disk>,
     pending: Vec<Plan>,
     selected: std::collections::HashSet<std::path::PathBuf>,
@@ -50,6 +54,10 @@ pub struct Dashboard {
     trash_confirm: bool,
     pub chart: Option<(usize, f32)>,
     segment: Option<usize>,
+    auto: bool,
+    old_only: bool,
+    auto_report: String,
+    breakdown: Option<Vec<(String, u64)>>,
 }
 impl Dashboard {
     pub fn new() -> Self {
@@ -58,6 +66,7 @@ impl Dashboard {
             page: 0,
             hovered: false,
             expanded: String::new(),
+            show_all: false,
             disks: vec![],
             pending: vec![],
             selected: Default::default(),
@@ -83,6 +92,10 @@ impl Dashboard {
             trash_confirm: false,
             chart: None,
             segment: None,
+            auto: cleanup::enabled(),
+            old_only: false,
+            auto_report: String::new(),
+            breakdown: None,
         }
     }
     pub fn showing_success(&self) -> bool {
@@ -120,16 +133,18 @@ impl Dashboard {
             return;
         }
         self.scanning = true;
+        self.details = None;
         self.success = None;
         self.refreshing = (!self.disks.is_empty()).then(Vec::new);
         self.removed_during_scan.clear();
         self.pending.clear();
         let tx = self.tx.clone();
+        let auto = self.auto;
         thread::spawn(move || {
             storage::scan(|d| {
                 let _ = tx.send(Update::Item(d));
             });
-            let _ = tx.send(Update::Scan);
+            let _ = tx.send(Update::Scan(auto));
         });
     }
     fn remeasure(&mut self, paths: &[PathBuf]) {
@@ -146,8 +161,8 @@ impl Dashboard {
         self.loading += 1;
         thread::spawn(move || {
             for (path, id) in parents {
-                if let Some((size, partial)) = storage::measure(&path) {
-                    let _ = tx.send(Update::Measured(path, id, size, partial));
+                if let Some((size, partial, changed, age)) = storage::measure(&path) {
+                    let _ = tx.send(Update::Measured(path, id, size, partial, changed, age));
                 }
             }
             let _ = tx.send(Update::MeasuredAll);
@@ -179,7 +194,7 @@ impl Dashboard {
                         }
                     }
                 }
-                Update::Measured(path, id, bytes, partial) => {
+                Update::Measured(path, id, bytes, partial, last_changed, age) => {
                     if let Some(d) = self
                         .disks
                         .iter_mut()
@@ -187,6 +202,8 @@ impl Dashboard {
                     {
                         d.bytes = bytes;
                         d.partial = partial;
+                        d.last_changed = last_changed;
+                        d.age = age;
                     }
                 }
                 Update::MeasuredAll => self.loading = self.loading.saturating_sub(1),
@@ -223,7 +240,24 @@ impl Dashboard {
                         .into();
                     self.trash = result.ok();
                 }
-                Update::Scan => {
+                Update::Breakdown(path, rows) => {
+                    self.loading = self.loading.saturating_sub(1);
+                    if self.details.as_ref() == Some(&path) {
+                        self.breakdown = Some(rows);
+                    }
+                }
+                Update::AutoDone(done, skipped, paths) => {
+                    self.active = None;
+                    self.busy = false;
+                    self.notice.clear();
+                    self.auto_report =
+                        format!("Last scan · {done} moved to Trash · {skipped} skipped");
+                    self.remeasure(&paths);
+                    if self.tab == 4 {
+                        self.load_trash(false);
+                    }
+                }
+                Update::Scan(auto) => {
                     self.scanning = false;
                     if let Some(batch) = self.refreshing.take() {
                         self.history.retain(|path, _| {
@@ -243,6 +277,14 @@ impl Dashboard {
                     let paths = std::mem::take(&mut self.removed_during_scan);
                     if !paths.is_empty() {
                         self.remeasure(&paths);
+                    }
+                    if auto
+                        && self.auto
+                        && !self.busy
+                        && !self.reviewing()
+                        && self.selected.is_empty()
+                    {
+                        self.auto_clean();
                     }
                 }
                 Update::Review(result) => {
@@ -267,7 +309,23 @@ impl Dashboard {
                                 self.pending = plans;
                                 self.notice = blocked.join("\n");
                             }
-                            Err(error) => self.notice = error,
+                            Err(error) => {
+                                let n = error.lines().count();
+                                self.notice = if n > 1 {
+                                    format!(
+                                        "Skipped {n} folders. {}",
+                                        error
+                                            .lines()
+                                            .next()
+                                            .unwrap_or_default()
+                                            .split(" — ")
+                                            .last()
+                                            .unwrap_or_default()
+                                    )
+                                } else {
+                                    error
+                                };
+                            }
                         }
                     }
                 }
@@ -288,6 +346,37 @@ impl Dashboard {
             self.disks.sort_by_key(|d| std::cmp::Reverse(d.bytes))
         }
         changed
+    }
+    fn auto_clean(&mut self) {
+        let items: Vec<_> = self
+            .disks
+            .iter()
+            .filter(|d| cleanup::old(d))
+            .cloned()
+            .collect();
+        if items.is_empty() {
+            self.auto_report = "Last scan · No caches older than 30 days".into();
+            return;
+        }
+        self.busy = true;
+        self.notice = "Checking old caches…".into();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let total = items.len();
+            let mut moved = Vec::new();
+            for (i, d) in items.into_iter().enumerate() {
+                let path = d.path.clone();
+                let _ = tx.send(Update::Progress(
+                    path.clone(),
+                    format!("Checking old cache {} of {total}", i + 1),
+                ));
+                if cleanup::automatic(d).is_ok() && matches!(path.try_exists(), Ok(false)) {
+                    let _ = tx.send(Update::Removed(path.clone()));
+                    moved.push(path);
+                }
+            }
+            let _ = tx.send(Update::AutoDone(moved.len(), total - moved.len(), moved));
+        });
     }
     fn review(&mut self, items: Vec<Disk>) {
         if self.busy || items.is_empty() {
@@ -530,6 +619,11 @@ fn review_view(dash: &Dashboard, w: f32) -> El {
             "These downloads are permanently deleted. You may need internet access to download packages or browsers again. Shared files may free less space than shown.",
             "Clear permanently",
         ),
+        Action::Trash if dash.pending[0].disk.tool == "Cleanup" => (
+            "Move these caches to Trash?",
+            "Apps can download these files again. Chats and projects stay put. Empty Trash separately to free space.",
+            "Move to Trash",
+        ),
         Action::Trash => (
             "Move build files to Trash?",
             "Everything in these folders moves to Trash, including files you added. Space is freed when you empty the Trash.",
@@ -710,15 +804,28 @@ fn review_view(dash: &Dashboard, w: f32) -> El {
                     }),
             );
             if expanded {
-                card = card.child(note(folder(d), FAINT));
+                let mut files = col()
+                    .w_full()
+                    .padding(12.)
+                    .radius(8.)
+                    .gap(8.)
+                    .fill(Color::srgb(0x181a1d))
+                    .child(note(folder(d), FAINT));
                 for (code, file) in paths.iter().take(20) {
                     let kind = match *code {
                         "!!" => "Ignored by Git",
                         "??" => "New",
                         _ => "Changed",
                     };
-                    card = card.child(note(format!("{kind}   {file}"), INK));
+                    files = files.child(
+                        row()
+                            .w_full()
+                            .gap(8.)
+                            .child(label(kind, 12., 500., FAINT).w(110.))
+                            .child(note(file.to_string(), INK).w(0.).grow(1.)),
+                    );
                 }
+                card = card.child(files);
                 if paths.len() > 20 {
                     card = card.child(note(
                         format!("Open the folder to check {} more items.", paths.len() - 20),
@@ -726,7 +833,7 @@ fn review_view(dash: &Dashboard, w: f32) -> El {
                     ));
                 }
                 card = card.child(el().w_full().h(1.).fill(Color::srgb(LINE)))
-                    .child(note(format!("{} outside the main project’s current history. {} only on this branch.\nLatest commit   {:.8}",count(*unmerged,"commit","commits"),count(*unique,"commit","commits"),head),FAINT));
+                    .child(note(format!("Latest commit   {:.8}\nOutside the main checkout   {}\nOnly on this branch   {}",head,count(*unmerged,"commit","commits"),count(*unique,"commit","commits")),FAINT));
             }
         } else {
             card = card.child(note(folder(d), FAINT));
@@ -782,7 +889,7 @@ fn review_view(dash: &Dashboard, w: f32) -> El {
         .child(buttons)
 }
 fn eligible(d: &Disk) -> bool {
-    d.tool == "Shared"
+    matches!(d.tool.as_str(), "Shared" | "Cleanup")
         || d.repo.is_some()
         || d.build && matches!(d.kind.as_str(), "target" | "node_modules" | ".next")
 }
@@ -1070,10 +1177,10 @@ fn disk_view(s: &State, w: f32) -> El {
         return review_view(dash, w);
     }
     let mut filters = row().gap(4.).center_y();
-    let tabs = if w < 335. {
-        ["Tools", "Builds", "Copies", "Shared", "Trash"]
+    let tabs = if w < 395. {
+        ["Tools", "Builds", "Copies", "Shared", "Trash", "Clean"]
     } else {
-        ["Tools", "Builds", "Worktrees", "Shared", "Trash"]
+        ["Tools", "Builds", "Worktrees", "Shared", "Trash", "Cleanup"]
     };
     for (i, name) in tabs.into_iter().enumerate() {
         filters = filters.child(
@@ -1084,6 +1191,7 @@ fn disk_view(s: &State, w: f32) -> El {
                 s.dash.trash_confirm = false;
                 s.dash.segment = None;
                 s.dash.tab = i;
+                s.dash.details = None;
                 s.dash.success = None;
                 s.dash.query = TextEdit::new("");
                 s.dash.selected.clear();
@@ -1105,6 +1213,7 @@ fn disk_view(s: &State, w: f32) -> El {
             dash.history
                 .get(&d.path)
                 .is_some_and(|h| h.links.iter().any(|(title, _)| dash.matches(title)))
+                || ((d.build || d.tool == "Cleanup") && dash.matches(&d.last_changed))
                 || dash.matches(&format!(
                     "{} {} {} {} {} {} {} {}",
                     d.subject,
@@ -1124,13 +1233,16 @@ fn disk_view(s: &State, w: f32) -> El {
             1 => d.build,
             2 => d.repo.is_some(),
             3 => d.tool == "Shared",
-            _ => !d.build && d.repo.is_none() && d.tool != "Shared",
+            5 => d.tool == "Cleanup" && (!dash.old_only || cleanup::old(d)),
+            _ => !d.build && d.repo.is_none() && !matches!(d.tool.as_str(), "Shared" | "Cleanup"),
         })
         .collect();
     let total: u64 = items.iter().map(|d| d.bytes).sum();
     let mut groups = BTreeMap::new();
     for d in &items {
-        let name = if d.tool == "Shared" {
+        let name = if d.tool == "Cleanup" {
+            d.kind.split(" · ").next().unwrap_or(&d.kind)
+        } else if d.tool == "Shared" {
             d.kind.as_str()
         } else if let Some(repo) = &d.repo {
             repo.file_name().and_then(|n| n.to_str()).unwrap_or(&d.tool)
@@ -1153,6 +1265,44 @@ fn disk_view(s: &State, w: f32) -> El {
         groups.into_iter().collect(),
         false,
     ));
+    if dash.tab == 5 && !dash.busy {
+        let old: u64 = dash
+            .disks
+            .iter()
+            .filter(|d| cleanup::old(d))
+            .map(|d| d.bytes)
+            .sum();
+        let mut settings = row()
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .child(
+                design::toggle("Auto cleanup", dash.auto).on_press(|s: &mut State| {
+                    let next = !s.dash.auto;
+                    if cleanup::set_enabled(next).is_ok() {
+                        s.dash.auto = next;
+                        s.dash.auto_report.clear();
+                        s.dash.notice.clear();
+                    } else {
+                        s.dash.notice = "Could not save the auto cleanup setting.".into();
+                    }
+                }),
+            )
+            .child(space());
+        if w > 370. {
+            settings = settings.child(label(
+                format!("{} older than 30 days", bytes(old)),
+                12.,
+                500.,
+                FAINT,
+            ));
+        }
+        content = content.child(settings)
+            .child(note("Move caches unchanged for 30 days to Trash on startup or refresh. Active profiles are skipped. You decide when to empty Trash.", FAINT));
+        if dash.auto && !dash.auto_report.is_empty() {
+            content = content.child(note(dash.auto_report.clone(), SILVER));
+        }
+    }
     if dash.busy {
         content = content.child(progress(&dash.notice));
     } else if dash.tab != 0 {
@@ -1189,6 +1339,14 @@ fn disk_view(s: &State, w: f32) -> El {
                 }
             }),
         );
+        if dash.tab == 5 && chosen.is_empty() && dash.success.is_none() {
+            actions = actions.child(el().w(6.)).child(
+                design::toggle("30+ days only", dash.old_only).on_press(|s: &mut State| {
+                    s.dash.old_only = !s.dash.old_only;
+                    s.dash.details = None;
+                }),
+            );
+        }
         actions = actions.child(space());
         if let Some((message, _)) = &dash.success {
             actions = actions.child(
@@ -1221,9 +1379,9 @@ fn disk_view(s: &State, w: f32) -> El {
     }
     let info = match dash.tab {
         1 => {
-            "Build files can include local changes that aren’t on GitHub. Review before moving to Trash."
+            "Check for local files before moving builds to Trash. Your next build may take longer."
         }
-        2 => "",
+        2 | 5 => "",
         3 => "Clearing a cache deletes its contents permanently. Apps may download them again.",
         _ => "Includes sessions, models and app data. Open a folder to inspect it.",
     };
@@ -1244,10 +1402,12 @@ fn disk_view(s: &State, w: f32) -> El {
             })),
         );
     }
-    let mut list = col().w_full().gap(3.);
+    let mut list = col().w_full().gap(5.);
     if items.is_empty() && !dash.scanning && !dash.busy {
         list = list.child(label(
-            if !dash.query.text.is_empty() {
+            if dash.tab == 5 && dash.old_only && dash.query.text.is_empty() {
+                "No caches older than 30 days"
+            } else if !dash.query.text.is_empty() {
                 "No matching folders"
             } else {
                 "No folders in this category"
@@ -1307,6 +1467,55 @@ fn disk_view(s: &State, w: f32) -> El {
                     )
                     .child(label(date, 12., 450., FAINT)),
             );
+        } else if d.build || d.tool == "Cleanup" {
+            let date = if d.partial {
+                "Unknown"
+            } else if w < 600. {
+                d.last_changed.get(..10).unwrap_or("Unknown")
+            } else {
+                &d.last_changed
+            };
+            let changed = if w < 480. {
+                date.to_owned()
+            } else {
+                format!("Last changed  {date}")
+            };
+            let (heading, subtitle) = if d.tool == "Cleanup" {
+                let (app, kind) = d.kind.split_once(" · ").unwrap_or((&d.kind, ""));
+                let profile = if d.path.starts_with(
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                        .join(".config/t3code"),
+                ) {
+                    "Original profile"
+                } else {
+                    "Desktop"
+                };
+                let (scope, cache) = kind.split_once(" · ").unwrap_or(("", kind));
+                let context = if scope.is_empty() {
+                    profile.to_owned()
+                } else {
+                    format!("{profile} · Project preview")
+                };
+                (format!("{app} · {cache}"), context)
+            } else {
+                let purpose = match d.kind.as_str() {
+                    "target" => "Rust builds",
+                    "node_modules" => "Installed packages",
+                    ".next" => "Next.js builds",
+                    ".venv" => "Python environment",
+                    "dist" => "Build output",
+                    _ => &d.kind,
+                };
+                (format!("{title} · {purpose}"), folder(d))
+            };
+            desc = desc.child(label(heading, 14., 600., INK)).child(
+                row()
+                    .w_full()
+                    .gap(10.)
+                    .child(label(subtitle, 12., 450., FAINT).w(0.).grow(1.))
+                    .child(label(changed, 12., 450., FAINT))
+                    .child(el().w(3.)),
+            );
         } else {
             desc = desc
                 .child(label(format!("{title} · {}", d.kind), 14., 600., INK))
@@ -1330,13 +1539,15 @@ fn disk_view(s: &State, w: f32) -> El {
             .fill(Color::srgb(if working {
                 0x212930
             } else if expanded {
-                0x24262a
+                0x202327
             } else if chosen {
                 PANEL
             } else {
                 BG
             }));
-        if !expanded && !working {
+        if expanded {
+            item = item.border(1., Color::srgb(0x393e45));
+        } else if !working {
             item = item.hover_fill(Color::srgb(if chosen { 0x282a2e } else { 0x202225 }));
         }
         let mut line = row().w_full().center_y().gap(12.);
@@ -1368,6 +1579,7 @@ fn disk_view(s: &State, w: f32) -> El {
             );
         }
         let path = d.path.clone();
+        let tools = dash.tab == 0;
         let detail = row()
             .h(42.)
             .grow(1.)
@@ -1397,30 +1609,97 @@ fn disk_view(s: &State, w: f32) -> El {
             .role("button")
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.instant();
-                s.dash.details = if expanded { None } else { Some(path.clone()) }
+                s.dash.details = if expanded { None } else { Some(path.clone()) };
+                if tools && !expanded {
+                    s.dash.breakdown = None;
+                    s.dash.loading += 1;
+                    let tx = s.dash.tx.clone();
+                    let path = path.clone();
+                    thread::spawn(move || {
+                        let rows = storage::breakdown(&path);
+                        let _ = tx.send(Update::Breakdown(path, rows));
+                    });
+                }
             });
         item = item.child(line.child(detail));
         if !expanded {
             list = list.child(item);
             continue;
         }
+        let mut details = col()
+            .w_full()
+            .padding(12.)
+            .gap(7.)
+            .radius(7.)
+            .fill(Color::srgb(0x181a1d));
         if d.repo.is_some() {
-            item = item.child(el().h(8.)).child(note(
-                format!(
-                    "Local copy   {}  ·  {}  ·  Folder modified {} ago\n{}",
-                    d.kind,
-                    d.head.as_deref().and_then(|v| v.get(..8)).unwrap_or("—"),
-                    count(d.age, "day", "days"),
-                    folder(d)
-                ),
-                FAINT,
-            ));
+            details = details
+                .child(note(format!("Branch  {}", d.kind), INK))
+                .child(note(
+                    format!(
+                        "Last change  {}   ·   Commit  {}",
+                        d.last_changed,
+                        d.head.as_deref().and_then(|v| v.get(..8)).unwrap_or("—")
+                    ),
+                    SILVER,
+                ));
+        } else if tools {
+            details = details.child(label("Largest items", 13., 600., INK));
+            match &dash.breakdown {
+                None => details = details.child(progress("Checking folder sizes…")),
+                Some(rows) if rows.is_empty() => {
+                    details = details.child(note("No folder details available.", FAINT))
+                }
+                Some(rows) => {
+                    for (name, size) in rows {
+                        let share = (*size as f32 / d.bytes.max(1) as f32).min(1.);
+                        let mut entry = row()
+                            .w_full()
+                            .center_y()
+                            .gap(12.)
+                            .h(21.)
+                            .child(label(name.clone(), 13., 450., SILVER).w(0.).grow(1.));
+                        if w > 480. {
+                            entry = entry.child(
+                                row()
+                                    .w(110.)
+                                    .h(4.)
+                                    .radius(2.)
+                                    .fill(Color::srgb(LINE))
+                                    .child(
+                                        el().w((110. * share).max(1.))
+                                            .h(4.)
+                                            .radius(2.)
+                                            .fill(Color::srgb(0x83bcb6)),
+                                    ),
+                            );
+                        }
+                        details = details
+                            .child(entry.child(label(bytes(*size), 12., 500., SILVER).w(80.)));
+                    }
+                }
+            }
+        } else {
+            let hint = if d.tool == "Cleanup" {
+                "Apps can rebuild this cache. Close the app first. Your chats and projects stay in place."
+            } else if d.tool == "Shared" {
+                "Clearing this permanently removes shared downloads. Other projects may need to download them again."
+            } else if eligible(d) {
+                "The whole folder moves to Trash. Your next build may take longer."
+            } else {
+                "Inspect only. This folder may contain files you need."
+            };
+            details = details.child(note(hint, SILVER));
         }
+        if !tools || folder(d).len() as f32 * 7.5 > w - 160. {
+            details = details.child(note(folder(d), FAINT));
+        }
+        if let Some(history) = dash.history.get(&d.path) {
+            details = details.child(history_view(history));
+        }
+        item = item.child(el().h(8.)).child(details);
         let narrow = w < 500.;
         let mut line = row().w_full().gap(6.).center_y();
-        if eligible(d) && !narrow {
-            line = line.child(el().w(16.));
-        }
         line = line.child(
             storage_action(
                 if narrow { "Open" } else { "Open folder" },
@@ -1462,9 +1741,6 @@ fn disk_view(s: &State, w: f32) -> El {
             );
         }
         item = item.child(el().h(10.)).child(line);
-        if let Some(history) = dash.history.get(&d.path) {
-            item = item.child(history_view(history));
-        }
         list = list.child(item);
     }
     content.grow(1.).min_h(0.).child(
@@ -1525,7 +1801,7 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
         .child(space());
     if w > 540. {
         summary = summary.child(label(
-            format!("{cpu:.1}% CPU     ·     {} RSS", bytes(mem)),
+            format!("{cpu:.1}% CPU     ·     {} memory", bytes(mem)),
             13.,
             500.,
             FAINT,
@@ -1556,7 +1832,7 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
         ))
     }
     for (name, mut rows, mem, cpu) in groups {
-        let expanded = s.dash.expanded == name || !s.dash.query.text.trim().is_empty();
+        let expanded = s.dash.expanded == name;
         let disk: u64 = s
             .dash
             .disks
@@ -1602,20 +1878,31 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
                 .w(88.)
             })
         }
-        let mut panel = col()
-            .key(format!("tool-{name}"))
-            .w_full()
-            .child(el().h(3.))
-            .child(
-                hover_row(inset_row(head)).on_press(move |s: &mut State, tx: &mut Tx| {
+        let head = if expanded {
+            inset_row(head)
+                .radius(8.)
+                .fill(Color::srgb(0x25292e))
+                .hover_fill(Color::srgb(0x2b3036))
+        } else {
+            hover_row(inset_row(head))
+        };
+        let mut panel = col().key(format!("tool-{name}")).w_full().radius(9.).child(
+            head.role("button")
+                .focusable(true)
+                .label(format!(
+                    "{} {name} processes",
+                    if expanded { "Hide" } else { "Show" }
+                ))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.instant();
+                    s.dash.show_all = false;
                     s.dash.expanded = if s.dash.expanded == title {
                         String::new()
                     } else {
                         title.clone()
                     };
                 }),
-            );
+        );
         if expanded {
             rows.sort_by(|(p, a), (q, b)| {
                 b["cpu_percent"]
@@ -1625,7 +1912,13 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
                     .then_with(|| p["pid"].as_u64().cmp(&q["pid"].as_u64()))
             });
             rows.sort_by_key(|(p, _)| mapped(&s.data, p).is_none());
-            for (p, _) in rows {
+            let n = rows.len();
+            let limit = if s.dash.show_all { n } else { 6 };
+            panel = panel
+                .fill(Color::srgb(0x1e2023))
+                .border(1., Color::srgb(0x34383e))
+                .child(el().h(5.));
+            for (p, _) in rows.into_iter().take(limit) {
                 let identity = format!("child-{}-{}", p["pid"], p["start_ticks"]);
                 if p["addresses"].is_array() {
                     panel = panel.child(apps::server_row(p, w).key(identity));
@@ -1659,11 +1952,34 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
                 if w > 540. {
                     line = line.child(el().w(56.));
                 }
-                line = focus_row(line, mapped(&s.data, p));
+                let window = mapped(&s.data, p);
+                line = focus_row(line, window).fill(Color::srgb(0x1e2023));
+                if window.is_some() {
+                    line = line.hover_fill(Color::srgb(0x292d32));
+                }
                 panel = panel.child(line.key(identity));
             }
+            if n > 6 {
+                let more = if s.dash.show_all {
+                    "Show fewer".to_owned()
+                } else {
+                    format!("Show all {n} processes")
+                };
+                panel = panel.child(inset_row(
+                    storage_action(
+                        &more,
+                        if s.dash.show_all {
+                            "M5 15L12 8L19 15"
+                        } else {
+                            "M5 9L12 16L19 9"
+                        },
+                    )
+                    .on_press(|s: &mut State| s.dash.show_all = !s.dash.show_all),
+                ));
+            }
+            panel = panel.child(el().h(6.));
         }
-        list = list.child(panel);
+        list = list.child(el().h(4.)).child(panel);
     }
     body.child(
         col()

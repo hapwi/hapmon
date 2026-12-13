@@ -45,5 +45,5 @@ replace_binary "$binary" "$prefix/bin/hapmon"
             *) printf '%s\n' "$line" ;;
         esac
     done
-} > "$prefix/share/applications/hapmon.desktop"
+} < hapmon.desktop > "$prefix/share/applications/hapmon.desktop"
 echo "Installed Hapmon. Open it from your app launcher or run $prefix/bin/hapmon"

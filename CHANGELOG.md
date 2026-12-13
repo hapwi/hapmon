@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-13
+
+### New
+
+- Storage now groups browser caches from Codex, T3 Code and Tot for bulk review. Optional auto cleanup moves eligible caches unchanged for 30 days to Trash on startup or refresh. It skips profiles detected in use and leaves Trash for you to empty.
+- Build folders show the latest change inside each folder and can be searched by date.
+
+### Improved
+
+- Expanding a tool in Storage shows its largest folders and their sizes. Folder details and cleanup actions stay together.
+- AI activity shows the first six processes in an expanded group, with an option to see them all. Apps separates running applications from development servers.
+
+### Fixed
+
+- Installing or updating Hapmon now keeps its desktop shortcut available in the app launcher and dock.
+
 ## 0.4.0 - 2026-12-13
 
 ### New
