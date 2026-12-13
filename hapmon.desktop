@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Hapmon
+Comment=Monitor system activity and Hyprland windows
+Type=Application
+Exec=hapmon
+Icon=hapmon
+Terminal=false
+Categories=System;Monitor;

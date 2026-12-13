@@ -1,0 +1,23 @@
+[package]
+name = "hapmon"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+serde_json = "1"
+rune = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
+
+[profile.release]
+strip = true
+opt-level = 1
