@@ -80,153 +80,202 @@ impl Keycap {
         )
     }
 }
-pub fn update_pill(s: &State, full: bool) -> Option<El> {
+pub fn update_control(s: &State, full: bool) -> El {
     use update::Phase;
-    let (title, glyph, description) = match &s.updater.phase {
+    let ready = matches!(s.updater.phase, Phase::Ready(_));
+    let blocked = ready && (s.dash.busy || s.dash.reviewing() || s.dash.loading > 0);
+    let refresh = "M20 9A8 8 0 0 0 6 6L3 9M3 4V9H8 M4 15A8 8 0 0 0 18 18L21 15M21 20V15H16";
+    let (caption, glyph, color, hint) = match &s.updater.phase {
         Phase::Ready(r) => (
-            "Update",
-            "M12 4V19M5 12L12 19L19 12",
-            format!("Restart to update to {}", r.version),
-        ),
-        Phase::Downloading => (
-            "Downloading…",
-            "M12 4V18M6 12L12 18L18 12M4 21H20",
-            "Downloading update".into(),
-        ),
-        Phase::Failed => (
-            "Retry",
-            "M20 10A8 8 0 1 0 19 16 M20 4V10H14",
-            "Update unavailable. Retry".into(),
-        ),
-        _ => return None,
-    };
-    let blocked = s.dash.busy || s.dash.reviewing() || s.dash.loading > 0;
-    let open = full && (s.updater.hovered || matches!(s.updater.phase, Phase::Downloading));
-    let mut pill = row()
-        .key("update-pill")
-        .h(28.)
-        .w(if open {
-            if title == "Downloading…" { 133. } else { 88. }
-        } else {
-            28.
-        })
-        .center_y()
-        .radius(14.)
-        .clip_rounded(14.)
-        .fill(Color::srgb(0x203449))
-        .hover_fill(Color::srgb(0x29435e))
-        .child(el().size(28., 28.).center().child(
-            if matches!(s.updater.phase, Phase::Downloading) {
-                spinner(16.)
+            if blocked {
+                "Update ready".into()
             } else {
-                icon(glyph, 0x92c8ff, 16.)
+                format!("Update v{}", r.version)
             },
-        ));
-    if open {
-        pill = pill.child(label(title, 12., 550., 0xafd6ff));
-    }
-    let mut target = row()
-        .w(if full { 146. } else { 28. })
-        .h(28.)
+            "M12 4V16M6 10L12 16L18 10M4 16V20H20V16",
+            BLUE,
+            "Install update and restart",
+        ),
+        Phase::Checking => ("Checking…".into(), "", SILVER, "Checking for updates"),
+        Phase::Downloading => ("Downloading…".into(), "", BLUE, "Downloading update"),
+        Phase::Failed => ("Retry update".into(), refresh, GOLD, "Retry update check"),
+        Phase::Idle if s.updater.current => {
+            ("Up to date".into(), "M5 12L10 17L19 7", MINT, "Up to date")
+        }
+        _ => (
+            if s.updater.hovered {
+                "Check updates".into()
+            } else {
+                format!("v{}", env!("CARGO_PKG_VERSION"))
+            },
+            refresh,
+            FAINT,
+            "Check for updates",
+        ),
+    };
+    let mut control = row()
+        .key("update-control")
+        .h(34.)
         .center_y()
-        .gap(6.)
-        .child(pill)
+        .radius(7.)
+        .clip_rounded(7.)
         .role("button")
-        .focusable(true)
-        .label(description)
+        .label(hint)
+        .fill(Color::srgb(if ready { 0x203449 } else { 0x121315 }))
         .on_hover_change(|s: &mut State, inside, _| s.updater.hovered = inside);
-    if full && !open {
-        let hint = match &s.updater.phase {
-            Phase::Ready(r) => format!("v{} ready", r.version),
-            _ => "Retry update".into(),
-        };
-        target = target.child(label(hint, 11., 500., BLUE).w(0.).grow(1.));
+    if full {
+        control = control
+            .w_full()
+            .child(el().w(10.))
+            .child(label(caption, 12., 500., color).w(0.).grow(1.));
+    } else {
+        control = control.w(34.);
     }
-    if !blocked && !matches!(s.updater.phase, Phase::Downloading) {
-        target = target.on_press(|s: &mut State, tx: &mut Tx| {
-            tx.instant();
-            if !s.dash.busy && !s.dash.reviewing() && s.dash.loading == 0 {
+    control = control.child(el().size(34., 34.).center().child(if glyph.is_empty() {
+        spinner(16.)
+    } else {
+        icon(glyph, if s.updater.hovered { INK } else { color }, 17.)
+    }));
+    if !blocked && !glyph.is_empty() {
+        control = control
+            .focusable(true)
+            .hover_fill(Color::srgb(if ready { 0x29435e } else { 0x232529 }))
+            .press_fill(Color::srgb(0x191b1f))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                // A refresh click must never install a release that just finished staging.
+                if ready != matches!(s.updater.phase, Phase::Ready(_)) {
+                    return;
+                }
+                if ready && (s.dash.busy || s.dash.reviewing() || s.dash.loading > 0) {
+                    return;
+                }
+                tx.instant();
                 s.updater.press();
-            }
-        });
+                tx.wake_after(std::time::Duration::from_millis(100));
+            });
     }
-    Some(target)
+    control
 }
 
 pub fn rail(s: &State, width: f32, height: f32) -> El {
-    let names = ["AI activity", "Storage", "Processes", "Windows", "Apps"];
-    let icons = [
-        "M2 12H7L10 3L14 21L17 12H22",
-        "M3 14L6 5H18L21 14V19H3Z M3 14H21 M7 17H8 M11 17H12",
-        "M3 5H21M3 12H21M3 19H21M8 3V7M16 10V14M10 17V21",
-        "M3 4H21V20H3Z M3 9H21 M10 9V20",
-        "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
-    ];
     let full = width > 100.;
     let tall = height >= 480.;
+    let pad = if full { 12. } else { 10. };
     let bg = 0x121315;
     let mut mark = row().gap(2.).center_y();
-    for h in [7., 14., 9., 19., 11.] {
-        mark = mark.child(el().size(2.5, h).radius(1.25).fill(Color::srgb(0x202328)))
+    for h in [8., 15., 10., 20., 12.] {
+        mark = mark.child(el().size(2.5, h).radius(1.25).fill(Color::srgb(0x191b1e)));
     }
-    let mut brand = row().center_y().gap(10.).child(el().w(0.)).child(
-        bevel(el().size(30., 30.).center().radius(8.), 0xe1e6ed, 0xa8b1be)
-            .shadow(1., 2., Color::srgba(0x00000070))
-            .child(mark),
-    );
+    let mut brand = row().w_full().center_y().h(36.);
     if full {
-        brand = brand.child(label("Hapmon", 17., 650., INK));
+        brand = brand.child(el().w(8.));
+    } else {
+        brand = brand.center();
     }
-    let pad = if full { 12. } else { 13. };
-    let inner = width - 2. * pad;
+    brand =
+        brand.child(bevel(el().size(30., 30.).radius(9.).center(), 0xf0f2f5, 0xb9c1ca).child(mark));
+    if full {
+        brand = brand
+            .child(el().w(10.))
+            .child(label("Hapmon", 17., 650., INK));
+    }
     let mut rail = col()
         .w(width)
         .h_full()
         .padding(pad)
-        .gap(4.)
         .fill(Color::srgb(bg))
-        .child(el().h(if tall { 6. } else { 2. }))
-        .child(if full { brand } else { brand.gap(5.) })
-        .child(el().h(if tall { 14. } else { 6. }));
-    for i in 0..5 {
-        if i == 2 {
+        .child(el().h(if tall { 7. } else { 0. }))
+        .child(brand)
+        .child(el().h(if tall { 22. } else { 10. }));
+    for (i,(name,path)) in [
+        ("AI activity","M2 12H6L9 4L14 20L17 12H22"),
+        ("Storage","M4 6Q4 3 12 3Q20 3 20 6V18Q20 21 12 21Q4 21 4 18ZM4 6Q4 9 12 9Q20 9 20 6M4 12Q4 15 12 15Q20 15 20 12"),
+        ("Processes","M4 5H6M10 5H20M4 12H6M10 12H17M4 19H6M10 19H20"),
+        ("Windows","M8 4H21V16H17M3 8H17V20H3ZM3 12H17"),
+        ("Apps","M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z")
+    ].into_iter().enumerate() {
+        if i==0 || i==2 {
+            if i==2 {rail=rail.child(el().h(if tall {20.} else {8.}));}
+            if tall && full {
+                rail=rail.child(row().h(24.).center_y().child(el().w(10.))
+                    .child(label(if i==0 {"Workspace"} else {"System"},11.5,500.,0x92969e))).child(el().h(4.));
+            }
+        }
+        let active=i==s.dash.page;
+        let mut link=row().w_full().h(if tall {38.}else{34.}).center_y().radius(8.).clip_rounded(8.);
+        if full {link=link.child(el().w(10.));}else{link=link.center();}
+        link=link.child(icon(path,if active {INK} else {0xa7abb2},18.));
+        if full {link=link.child(el().w(12.)).child(label(name,13.5, if active {600.}else{450.},if active {INK}else{SILVER}));}
+        link=link.fill(Color::srgb(if active {0x2a2c30}else{bg})).hover_fill(Color::srgb(if active {0x2d3034}else{0x1e2023}));
+        rail=rail.child(link.key(format!("nav-{i}")).role("button").label(name).focusable(true)
+            .on_press(move|s:&mut State,tx:&mut Tx| {tx.instant();s.dash.switch(i)})).child(el().h(3.));
+    }
+    if full && height >= 580. {
+        let mut servers: Vec<_> = s.data["processes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| activity::can_stop(p))
+            .filter_map(|p| {
+                Some((
+                    p["ports"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .min()?,
+                    p,
+                ))
+            })
+            .collect();
+        servers.sort_by_key(|(port, _)| *port);
+        if !servers.is_empty() {
             rail = rail
-                .child(el().h(if tall { 8. } else { 3. }))
-                .child(el().w_full().h(1.).fill(Color::srgb(0x2a2c30)))
-                .child(el().h(if tall { 8. } else { 3. }));
+                .child(el().h(20.))
+                .child(row().h(24.).center_y().child(el().w(10.)).child(label(
+                    "Local servers",
+                    11.5,
+                    500.,
+                    0x92969e,
+                )))
+                .child(el().h(4.));
         }
-        let active = i == s.dash.page;
-        let mut link = row()
-            .w(inner)
-            .h(36.)
-            .center_y()
-            .gap(10.)
-            .radius(8.)
-            .child(el().w(0.))
-            .child(icon(icons[i], if active { INK } else { FAINT }, 18.));
-        if full {
-            link = link.child(label(
-                names[i],
-                13.,
-                if active { 600. } else { 450. },
-                if active { INK } else { SILVER },
-            ));
+        for (port, p) in servers.into_iter().take(if height < 630. { 2 } else { 3 }) {
+            let title = p["tool"]
+                .as_str()
+                .or(p["project_name"].as_str())
+                .or(p["server"].as_str())
+                .unwrap_or("Local");
+            let selected = s.dash.server_selected(port);
+            rail = rail.child(
+                row()
+                    .key(format!("port-{port}"))
+                    .w_full()
+                    .h(33.)
+                    .center_y()
+                    .radius(7.)
+                    .clip_rounded(7.)
+                    .fill(Color::srgb(if selected { 0x22272c } else { bg }))
+                    .hover_fill(Color::srgb(0x222427))
+                    .child(el().w(12.))
+                    .child(el().size(6., 6.).radius(3.).fill(Color::srgb(MINT)))
+                    .child(el().w(10.))
+                    .child(label(title, 12.5, 500., SILVER).w(0.).grow(1.))
+                    .child(label(
+                        format!(":{port}"),
+                        12.,
+                        500.,
+                        if selected { BLUE } else { FAINT },
+                    ))
+                    .child(el().w(9.))
+                    .role("button")
+                    .focusable(true)
+                    .label(format!("Show {title} server on port {port}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        tx.instant();
+                        s.dash.toggle_server(port);
+                    }),
+            );
         }
-        link = if active {
-            link.fill(Color::srgb(0x292b2f))
-        } else {
-            link.fill(Color::srgb(bg)).hover_fill(Color::srgb(0x222427))
-        };
-        rail = rail.child(
-            link.key(format!("nav-{i}"))
-                .role("button")
-                .label(names[i])
-                .focusable(true)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.instant();
-                    s.dash.switch(i)
-                }),
-        );
     }
     rail = rail.child(space());
     if full && tall {
@@ -234,37 +283,35 @@ pub fn rail(s: &State, width: f32, height: f32) -> El {
         rail = rail.child(
             row()
                 .w_full()
-                .padding(8.)
-                .gap(7.)
+                .h(34.)
                 .center_y()
+                .child(el().w(10.))
                 .child(icon(
                     "M12 7V12L15 14M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12",
                     FAINT,
                     15.,
                 ))
-                .child(label("Uptime", 11., 450., FAINT))
+                .child(el().w(8.))
+                .child(label("Uptime", 12., 450., FAINT))
                 .child(space())
                 .child(label(
                     format!("{}h {:02}m", up / 3600, up / 60 % 60),
-                    11.,
+                    12.,
                     500.,
                     SILVER,
-                )),
+                ))
+                .child(el().w(9.)),
         );
     }
-    rail = rail.child(el().h(1.).w_full().fill(Color::srgb(0x2a2c30)));
-    let mut footer = row().w_full().center_y().h(40.).gap(6.).child(el().w(0.));
-    if let Some(pill) = update_pill(s, full) {
-        footer = footer.child(pill);
-    } else if full {
-        footer = footer.child(label(
-            format!("Hapmon  v{}", env!("CARGO_PKG_VERSION")),
-            11.,
-            450.,
-            FAINT,
-        ));
+    rail = rail
+        .child(el().h(6.))
+        .child(el().w_full().h(1.).fill(Color::srgb(0x2b2d31)))
+        .child(el().h(8.));
+    if full {
+        rail.child(update_control(s, true))
+    } else {
+        rail.child(row().w_full().center().child(update_control(s, false)))
     }
-    rail.child(footer.key("rail-footer"))
 }
 pub fn badge(name: &str) -> El {
     let color = SILVER;

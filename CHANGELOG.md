@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-13
+
+### New
+
+- The refresh icon in the sidebar and compact header checks for updates without restarting Hapmon. Available updates download in the background and wait for confirmation before installation.
+- The sidebar lists local development servers. Selecting a port filters AI activity to that server.
+
+### Improved
+
+- The sidebar groups navigation under Workspace and System and shows update progress in the footer.
+- Hapmon recognizes Tot and identifies development servers launched through it.
+- Search stays available in narrow windows alongside the update control.
+
 ## 0.6.0 - 2026-12-13
 
 ### New

@@ -144,6 +144,10 @@ pub enum Phase {
 pub struct Updater {
     pub phase: Phase,
     pub hovered: bool,
+    pub current: bool,
+    manual: bool,
+    background: bool,
+    clear_at: f64,
     next: f64,
     tx: mpsc::Sender<Phase>,
     rx: mpsc::Receiver<Phase>,
@@ -156,12 +160,18 @@ impl Updater {
         Self {
             phase: Phase::Idle,
             hovered: false,
+            current: false,
+            manual: false,
+            background: enabled,
+            clear_at: f64::INFINITY,
             next: if enabled { 2. } else { f64::INFINITY },
             tx,
             rx,
         }
     }
     fn check(&mut self) {
+        self.current = false;
+        self.clear_at = f64::INFINITY;
         self.phase = Phase::Checking;
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -182,7 +192,10 @@ impl Updater {
     }
     pub fn press(&mut self) {
         match &self.phase {
-            Phase::Failed => self.check(),
+            Phase::Idle | Phase::Failed => {
+                self.manual = true;
+                self.check();
+            }
             Phase::Ready(r) => {
                 let r = r.clone();
                 self.phase = Phase::Installing;
@@ -201,13 +214,28 @@ impl Updater {
     pub fn poll(&mut self, t: f64, tx: &mut rune::Tx) -> bool {
         let mut changed = false;
         while let Ok(phase) = self.rx.try_recv() {
+            if self.manual && matches!(phase, Phase::Idle) {
+                self.current = true;
+                self.clear_at = t + 5.;
+            }
+            self.manual = false;
             self.phase = phase;
             changed = true;
-            self.next = t + if matches!(self.phase, Phase::Failed) {
+            self.next = t + if !self.background {
+                f64::INFINITY
+            } else if matches!(self.phase, Phase::Failed) {
                 1800.
             } else {
                 21600.
             };
+        }
+        if self.current {
+            if t >= self.clear_at {
+                self.current = false;
+                changed = true;
+            } else {
+                tx.wake_after(std::time::Duration::from_secs_f64(self.clear_at - t));
+            }
         }
         if matches!(self.phase, Phase::Restart) {
             if let Some(path) = installed() {

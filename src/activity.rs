@@ -13,6 +13,7 @@ fn provider(name: &str) -> Option<&'static str> {
         "cursor" | "cursor-agent" => "Cursor",
         "gemini" | "gemini-cli" => "Gemini",
         "t3code" | "t3-code" => "T3 Code",
+        "tot" | "tot-desktop" => "Tot",
         "opencode" | "opencode-browse" => "OpenCode",
         "copilot" | "copilot-cli" => "Copilot",
         "ollama" => "Ollama",

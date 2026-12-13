@@ -298,6 +298,7 @@ fn server_row(s: &State, p: &Value, w: f32, multiple: bool) -> El {
         .find_map(|(dir, label)| relative.starts_with(dir).then_some(label))
     });
     let owner = match (p["tool"].as_str(), location) {
+        (Some(tool), Some(place)) if place.starts_with(tool) => place.to_owned(),
         (Some(tool), Some(place)) if w > 590. => format!("{tool} · {place}"),
         (tool, place) => tool.or(place).unwrap_or("Local").to_owned(),
     };

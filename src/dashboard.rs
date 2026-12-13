@@ -505,6 +505,17 @@ impl Dashboard {
             .all(|word| lower.contains(word))
     }
     pub fn matches_process(&self, p: &Value) -> bool {
+        if let Some(port) = self
+            .query
+            .text
+            .trim()
+            .strip_prefix(':')
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            return p["ports"]
+                .as_array()
+                .is_some_and(|ports| ports.iter().any(|n| n.as_u64() == Some(port as u64)));
+        }
         self.query.text.trim().is_empty()
             || self.matches(
                 &[
@@ -525,6 +536,16 @@ impl Dashboard {
                 .collect::<Vec<_>>()
                 .join(" "),
             )
+    }
+    pub fn server_selected(&self, port: u64) -> bool {
+        self.page == 0 && self.query.text == format!(":{port}")
+    }
+    pub fn toggle_server(&mut self, port: u64) {
+        let clear = self.server_selected(port);
+        self.switch(0);
+        if !clear {
+            self.query = TextEdit::new(format!(":{port}"));
+        }
     }
     pub fn show_builds(&mut self, dir: &std::path::Path) {
         self.switch(1);
@@ -2109,7 +2130,7 @@ pub fn view(s: &State, w: f32, short: bool) -> El {
                 .child(el().h(1.).w_full().fill(Color::srgb(LINE)))
                 .child(inner);
         }
-        list = list.child(el().h(4.)).child(panel);
+        list = list.child(el().key(format!("gap-{name}")).h(4.)).child(panel);
     }
     body.child(
         col()

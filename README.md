@@ -15,7 +15,7 @@ Open **Hapmon** from your app launcher or run `~/.local/bin/hapmon`.
 
 ## Update
 
-The installed app checks GitHub for stable releases at startup and every six hours. It downloads and verifies a newer package in the background. A **blue arrow** appears at the bottom of the sidebar when the update is ready. In compact mode, look beside Pause. Click **Update** to install it and reopen Hapmon automatically. Finish any cleanup or review first.
+The installed app checks GitHub for stable releases at startup and every six hours. The refresh icon next to the version number checks immediately. Hapmon downloads and verifies a newer package in the background. A **blue arrow** appears at the bottom of the sidebar when the update is ready. In compact mode, look beside Pause. Click **Update** to install it and reopen Hapmon automatically. Finish any cleanup or review first.
 
 Prefer manual updates? Launch with `HAPMON_NO_UPDATE=1 hapmon` to disable background checks for that session. From the terminal, run
 
@@ -49,7 +49,7 @@ The [installer](https://github.com/hapwi/hapmon/releases/latest/download/install
 | **4 · Windows** | Focus a window or choose **×** to review closing it. **End the whole process** sends SIGTERM after checking ownership, start time and all mapped windows sharing the process. |
 | **5 · Apps** | See desktop apps with their child processes and local development servers. Quit Steam or request that an app close its windows. |
 
-Search the current view by app, tool, PID, port, project, path or branch. The process ranking refreshes every five seconds and holds its order under the pointer. Live values keep updating and finished processes disappear. Hover over a chart to read an earlier sample. Press **Space** to pause or resume monitoring.
+Select a port under **Local servers** in the full sidebar to focus AI activity on that server. Select it again to clear the filter. Search the current view by app, tool, PID, port, project, path or branch. The process ranking refreshes every five seconds and holds its order under the pointer. Live values keep updating and finished processes disappear. Hover over a chart to read an earlier sample. Press **Space** to pause or resume monitoring.
 
 **Stop** sends SIGTERM to a recognized development server after confirmation. Hapmon checks ownership, process start time, project, server type and listening addresses using a Linux pidfd. A supervisor may start the server again. **Close** asks Hyprland to close the listed windows. Some apps stay in the tray. **End Steam** sends SIGTERM directly to the Steam client. **Force quit** uses SIGKILL on the client and its web helpers. This may interrupt games or lose unsynced data.
 

@@ -366,7 +366,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rail = if cx.window_size().1 < 370. {
         0.
     } else if width >= 760. {
-        178.
+        if width >= 940. { 202. } else { 180. }
     } else if width >= 690. {
         66.
     } else {
@@ -435,7 +435,8 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
             INK,
         ))
         .child(space());
-    if !tiny && !s.dash.reviewing() {
+    let separate_search = tiny || (compact && w < 380.);
+    if !separate_search && !s.dash.reviewing() {
         header = header.child(s.dash.search(if compact {
             112.
         } else if w < 650. {
@@ -450,8 +451,8 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
     if tiny {
         header = dashboard::nav(s, true).w_full().child(space());
     }
-    if compact && let Some(pill) = design::update_pill(s, false) {
-        header = header.child(pill);
+    if compact {
+        header = header.child(design::update_control(s, false));
     }
     header =
         header.child(button(if s.paused { "Resume" } else { "Pause" }, false).on_press(toggle));
@@ -520,7 +521,7 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
         root = root.child(label(&s.dash.status, 13., 500., GOLD))
     }
     if s.dash.page < 2 || s.dash.page == 4 {
-        if tiny && !s.dash.reviewing() {
+        if separate_search && !s.dash.reviewing() {
             root = root.child(s.dash.search(w))
         }
         if s.dash.page == 0 && !tiny {
@@ -574,7 +575,7 @@ fn content(s: &State, width: f32, compact: bool, height: f32) -> El {
             metrics
         });
     }
-    if tiny {
+    if separate_search {
         root = root.child(s.dash.search(w));
     }
     if !tiny && !windows {
