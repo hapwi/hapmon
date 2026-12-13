@@ -102,7 +102,7 @@ impl Monitor {
                 .map(|(_, name)| name)
                 .unwrap_or("unknown");
             processes.push(
-                json!({"pid":pid,"ppid":num(1),"name":name,"rss_kib":pages*self.page_kib,"cpu_percent":cpu}),
+                json!({"pid":pid,"start_ticks":start,"ppid":num(1),"name":name,"rss_kib":pages*self.page_kib,"cpu_percent":cpu}),
             );
         }
         self.ticks = ticks;

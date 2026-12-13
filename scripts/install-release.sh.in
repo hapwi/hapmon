@@ -1,0 +1,23 @@
+#!/bin/sh
+# Published with the archive URL and checksum for one specific release.
+set -eu
+install_hapmon() (
+    case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) ;;
+        *) echo "This package requires x86-64 Linux. See https://github.com/hapwi/hapmon#build-from-source" >&2; exit 1 ;;
+    esac
+    for tool in curl tar sha256sum mktemp install; do
+        command -v "$tool" >/dev/null || { echo "Missing command: $tool" >&2; exit 1; }
+    done
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'exit 1' INT TERM HUP
+    cd "$tmp"
+    echo "Downloading Hapmon @VERSION@ for Linux…"
+    curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL \
+        'https://github.com/hapwi/hapmon/releases/download/v@VERSION@/hapmon-linux-x86_64.tar.gz' -o hapmon.tar.gz
+    echo '@SHA256@  hapmon.tar.gz' | sha256sum -c -
+    tar -xzf hapmon.tar.gz
+    sh hapmon-linux-x86_64/install.sh
+)
+install_hapmon

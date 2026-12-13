@@ -50,6 +50,10 @@ pub(super) fn preview(s: &mut State) {
             build: false,
             identity: (0, 0),
             age: 2,
+            head: None,
+            commit_date: None,
+            subject: String::new(),
+            upstream: None,
         });
     }
     s.history.last_mut().unwrap()[3] = Some(47.8);

@@ -6,6 +6,15 @@ use std::{
     process::Command,
 };
 
+const CACHES: &[(&str, &str, &str)] = &[
+    ("Shared", "npm cache", ".npm/_cacache"),
+    ("Shared", "Bun cache", ".bun/install/cache"),
+    ("Shared", "pnpm store", ".local/share/pnpm/store"),
+    ("Shared", "Rust crates", ".cargo/registry"),
+    ("Shared", "Browser builds", ".cache/ms-playwright"),
+    ("Shared", "Python cache", ".cache/uv"),
+];
+
 #[derive(Clone)]
 pub struct Disk {
     pub tool: String,
@@ -17,8 +26,36 @@ pub struct Disk {
     pub build: bool,
     pub identity: (u64, u64),
     pub age: u64,
+    pub head: Option<String>,
+    pub commit_date: Option<String>,
+    pub subject: String,
+    pub upstream: Option<String>,
 }
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+impl Disk {
+    pub fn read_history(&mut self) {
+        if let Some(log) = git(&self.path, &["log", "-1", "--format=%H%x00%cI%x00%s"]) {
+            let mut fields = log.trim_end().split('\0');
+            self.head = fields.next().map(str::to_owned);
+            self.commit_date = fields.next().map(str::to_owned);
+            self.subject = fields.next().unwrap_or_default().to_owned();
+        }
+        self.upstream = git(
+            &self.path,
+            &[
+                "for-each-ref",
+                "--format=%(upstream:remotename) %(upstream:remoteref)",
+                &format!("refs/heads/{}", self.kind),
+            ],
+        )
+        .and_then(|s| {
+            s.lines()
+                .next()?
+                .strip_prefix("origin refs/heads/")
+                .map(str::to_owned)
+        });
+    }
+}
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args([
             "--no-optional-locks",
@@ -66,6 +103,10 @@ fn item(tool: &str, kind: &str, path: PathBuf) -> Option<Disk> {
         repo: None,
         build: false,
         identity: (m.dev(), m.ino()),
+        head: None,
+        commit_date: None,
+        subject: String::new(),
+        upstream: None,
         age: m.modified().ok()?.elapsed().unwrap_or_default().as_secs() / 86400,
     })
 }
@@ -103,13 +144,10 @@ pub fn scan(mut emit: impl FnMut(Disk)) {
         ("Copilot", "App data", ".copilot"),
         ("Windsurf", "App data", ".windsurf"),
         ("Kiro", "App data", ".kiro"),
-        ("Shared", "npm cache", ".npm/_cacache"),
-        ("Shared", "Bun cache", ".bun/install/cache"),
-        ("Shared", "pnpm store", ".local/share/pnpm/store"),
-        ("Shared", "Rust crates", ".cargo/registry"),
-        ("Shared", "Browser builds", ".cache/ms-playwright"),
-        ("Shared", "Python cache", ".cache/uv"),
-    ] {
+    ]
+    .into_iter()
+    .chain(CACHES.iter().copied())
+    {
         if path == ".t3/scratch" {
             if let Ok(dirs) = fs::read_dir(home.join(path)) {
                 for dir in dirs
@@ -164,6 +202,7 @@ pub fn scan(mut emit: impl FnMut(Disk)) {
                     .unwrap_or("Detached HEAD");
                 if let Some(mut disk) = item("Worktrees", name, path.clone()) {
                     disk.repo = Some(root.clone());
+                    disk.read_history();
                     emit(disk);
                     projects.push(path);
                 }
@@ -208,7 +247,7 @@ fn in_use(path: &Path) -> bool {
     false
 }
 
-pub fn check(d: &Disk) -> Result<(), &'static str> {
+fn check_folder(d: &Disk) -> Result<(), &'static str> {
     let path = &d.path;
     let m = fs::symlink_metadata(path).map_err(|_| "Folder missing")?;
     if d.partial
@@ -222,100 +261,401 @@ pub fn check(d: &Disk) -> Result<(), &'static str> {
     if in_use(path) {
         return Err("A running process is using this folder.");
     }
-    if d.build {
-        let root = path.parent().ok_or("Missing project")?;
-        let marker = match d.kind.as_str() {
-            "target" if root.join("Cargo.toml").is_file() => "CACHEDIR.TAG",
-            "node_modules" if root.join("package.json").is_file() => ".bin",
-            ".next" if root.join("package.json").is_file() => "cache",
-            _ => return Err("Unverified output. Inspect manually."),
-        };
-        if !path.join(marker).exists()
-            || path.file_name().and_then(|n| n.to_str()) != Some(&d.kind)
-            || git(root, &["check-ignore", "--", &d.kind]).is_none()
-            || git(root, &["ls-files", "--", &d.kind]).as_deref() != Some("")
-        {
-            return Err("Not a recognized, ignored, untracked build folder.");
-        }
-        let out = Command::new("find")
-            .arg(path)
-            .args(["-xdev", "-name", ".git", "-print", "-quit"])
-            .output()
-            .map_err(|_| "Cannot inspect folder")?;
-        if !out.status.success() || !out.stdout.is_empty() {
-            return Err("Nested repository or unreadable folder.");
-        }
-    } else if let Some(repo) = &d.repo {
-        if git(path, &["ls-files", "-v", "-z"]).is_none_or(|out| {
-            out.split('\0')
-                .any(|v| !v.is_empty() && !v.starts_with("H "))
-        }) {
-            return Err("Special index flags detected. Inspect manually.");
-        }
-        let branch = git(path, &["symbolic-ref", "--short", "HEAD"])
-            .ok_or("Detached worktree. Keep for manual review.")?;
-        if branch.trim_end() != d.kind
-            || git(
-                path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )
-            .is_none_or(|v| Path::new(v.trim_end()) != repo.join(".git"))
-        {
-            return Err("Branch or repository changed.");
-        }
-        let admin = git(path, &["rev-parse", "--absolute-git-dir"])
-            .ok_or("Cannot read worktree metadata")?;
-        if Path::new(admin.trim_end()).join("locked").exists() {
-            return Err("Locked worktree.");
-        }
-        if git(
-            path,
-            &[
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignored",
-                "--ignore-submodules=none",
-            ],
-        )
-        .as_deref()
-            != Some("")
-        {
-            return Err("Modified, untracked or ignored files present.");
-        }
-        let head = git(path, &["rev-parse", "HEAD"]).ok_or("Cannot read HEAD")?;
-        if git(
-            repo,
-            &["merge-base", "--is-ancestor", head.trim_end(), "HEAD"],
-        )
-        .is_none()
-        {
-            return Err("Not merged into the main checkout’s current HEAD.");
-        }
-    } else {
-        return Err("Protected data. Inspect manually.");
+    // Refuse mount points and nested mounts, including same-device bind mounts.
+    let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|_| "Cannot check mounts")?;
+    if mounts
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(4))
+        .any(|m| {
+            let decoded = m
+                .replace(r"\040", " ")
+                .replace(r"\011", "\t")
+                .replace(r"\012", "\n")
+                .replace(r"\134", r"\");
+            Path::new(&decoded).starts_with(path)
+        })
+    {
+        return Err("This folder contains a mounted filesystem.");
     }
     Ok(())
 }
 
-pub fn cleanup(d: &Disk) -> Result<(), &'static str> {
-    check(d)?;
-    let result = if d.build {
-        Command::new("gio")
-            .args(["trash", "--"])
-            .arg(&d.path)
-            .output()
-    } else {
-        Command::new("git")
-            .arg("-C")
-            .arg(d.repo.as_ref().unwrap())
-            .args(["worktree", "remove", "--"])
-            .arg(&d.path)
-            .output()
+fn check_build(d: &Disk) -> Result<(), &'static str> {
+    let path = &d.path;
+
+    let root = path.parent().ok_or("Missing project")?;
+    let marker = match d.kind.as_str() {
+        "target" if root.join("Cargo.toml").is_file() => "CACHEDIR.TAG",
+        "node_modules" if root.join("package.json").is_file() => ".bin",
+        ".next" if root.join("package.json").is_file() => "cache",
+        _ => return Err("Unverified output. Inspect manually."),
     };
-    if result.is_ok_and(|o| o.status.success()) {
-        Ok(())
-    } else {
-        Err("Cleanup failed. Inspect the folder and rescan.")
+    if !path.join(marker).exists()
+        || path.file_name().and_then(|n| n.to_str()) != Some(&d.kind)
+        || git(root, &["check-ignore", "--", &d.kind]).is_none()
+        || git(root, &["ls-files", "--", &d.kind]).as_deref() != Some("")
+    {
+        return Err("Not a recognized, ignored, untracked build folder.");
     }
+    let out = Command::new("find")
+        .arg(path)
+        .args(["-xdev", "-name", ".git", "-print", "-quit"])
+        .output()
+        .map_err(|_| "Cannot inspect folder")?;
+    if !out.status.success() || !out.stdout.is_empty() {
+        return Err("Nested repository or unreadable folder.");
+    }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Action {
+    Trash,
+    Cache,
+    Checkout {
+        head: String,
+        changes: Vec<u8>,
+        unique: u64,
+        unmerged: u64,
+        protected: bool,
+    },
+}
+#[derive(Clone)]
+pub struct Plan {
+    pub disk: Disk,
+    pub action: Action,
+}
+impl Plan {
+    pub fn inspect(d: Disk) -> Result<Self, &'static str> {
+        check_folder(&d)?;
+        let action = if d.build {
+            check_build(&d)?;
+            Action::Trash
+        } else if d.tool == "Shared" {
+            let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?);
+            if !CACHES
+                .iter()
+                .any(|(_, kind, path)| *kind == d.kind && home.join(path) == d.path)
+            {
+                return Err("Unrecognized cache location.");
+            }
+            no_repositories(&d.path)?;
+            Action::Cache
+        } else if let Some(repo) = &d.repo {
+            inspect_checkout(&d, repo)?
+        } else {
+            return Err("Protected application data.");
+        };
+        Ok(Self { disk: d, action })
+    }
+    pub fn execute(&self, delete_branch: bool) -> Result<(), &'static str> {
+        let d = &self.disk;
+        if Self::inspect(d.clone())?.action != self.action {
+            return Err("Contents or Git state changed. Review again.");
+        }
+        match &self.action {
+            Action::Trash => {
+                if Command::new("gio")
+                    .args(["trash", "--"])
+                    .arg(&d.path)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                {
+                    Ok(())
+                } else {
+                    Err("Could not move to Trash.")
+                }
+            }
+            Action::Cache => {
+                fs::remove_dir_all(&d.path).map_err(|_| "Could not clear every cache file. Rescan.")
+            }
+            Action::Checkout {
+                head,
+                protected,
+                changes,
+                ..
+            } => {
+                if *protected && delete_branch {
+                    return Err("Protected branch.");
+                }
+                let repo = d.repo.as_ref().unwrap();
+                let mut cmd = Command::new("git");
+                cmd.arg("-C").arg(repo).args(["worktree", "remove"]);
+                if !changes.is_empty() {
+                    cmd.arg("--force");
+                }
+                if !cmd
+                    .arg("--")
+                    .arg(&d.path)
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                {
+                    return Err("Git could not remove the checkout. Branch kept.");
+                }
+                if delete_branch {
+                    let reference = format!("refs/heads/{}", d.kind);
+                    let free =
+                        git(repo, &["worktree", "list", "--porcelain", "-z"]).is_some_and(|v| {
+                            !v.split('\0').any(|l| l == format!("branch {reference}"))
+                        });
+                    if !free || git(repo, &["update-ref", "-d", &reference, head]).is_none() {
+                        return Err("Checkout removed. Branch changed or in use, so it was kept.");
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn no_repositories(path: &Path) -> Result<(), &'static str> {
+    let out = Command::new("find")
+        .arg(path)
+        .args([
+            "-xdev",
+            "-mindepth",
+            "1",
+            "-name",
+            ".git",
+            "-print",
+            "-quit",
+        ])
+        .output()
+        .map_err(|_| "Cannot inspect folder")?;
+    if !out.status.success() || !out.stdout.is_empty() {
+        return Err("Nested Git repository or unreadable folder.");
+    }
+    Ok(())
+}
+
+fn inspect_checkout(d: &Disk, repo: &Path) -> Result<Action, &'static str> {
+    let path = &d.path;
+    if !path.join(".git").is_file()
+        || path == repo
+        || !repo.join(".git").is_dir()
+        || repo.canonicalize().ok().as_deref() != Some(repo)
+    {
+        return Err("Not a linked worktree.");
+    }
+    let reference =
+        git(path, &["symbolic-ref", "HEAD"]).ok_or("Detached HEAD. Keep for manual review.")?;
+    let name = reference
+        .trim_end()
+        .strip_prefix("refs/heads/")
+        .ok_or("Invalid branch.")?;
+    let admin =
+        git(path, &["rev-parse", "--absolute-git-dir"]).ok_or("Missing worktree metadata.")?;
+    let admin = Path::new(admin.trim_end());
+    if name != d.kind
+        || admin.parent() != Some(repo.join(".git/worktrees").as_path())
+        || fs::read_to_string(admin.join("gitdir"))
+            .ok()
+            .is_none_or(|v| Path::new(v.trim_end()) != path.join(".git"))
+    {
+        return Err("Checkout or branch changed.");
+    }
+    if [
+        "locked",
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+    ]
+    .iter()
+    .any(|f| admin.join(f).exists())
+    {
+        return Err("Worktree locked or a Git operation is in progress.");
+    }
+    if git(path, &["ls-files", "-v", "-z"]).is_none_or(|out| {
+        out.split('\0')
+            .any(|v| !v.is_empty() && !v.starts_with("H "))
+    }) {
+        return Err("Special Git index flags. Inspect manually.");
+    }
+    let nested = Command::new("find")
+        .arg(path)
+        .args([
+            "-xdev",
+            "-mindepth",
+            "2",
+            "-name",
+            ".git",
+            "-print",
+            "-quit",
+        ])
+        .output()
+        .map_err(|_| "Cannot inspect checkout")?;
+    if !nested.status.success() || !nested.stdout.is_empty() {
+        return Err("Nested repository or submodule. Inspect manually.");
+    }
+    let head = git(path, &["rev-parse", "HEAD"])
+        .ok_or("Cannot read HEAD.")?
+        .trim_end()
+        .to_owned();
+    if d.head.as_ref() != Some(&head) {
+        return Err("Head changed. Rescan before review.");
+    }
+    let count = |args: &[&str]| {
+        git(repo, args)
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .ok_or("Cannot count commits.")
+    };
+    let unique = count(&[
+        "rev-list",
+        "--count",
+        &head,
+        "--not",
+        &format!("--exclude={name}"),
+        "--branches",
+        "--remotes",
+        "--tags",
+    ])?;
+    let unmerged = count(&["rev-list", "--count", &head, "--not", "HEAD"])?;
+    let changes = git(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored",
+            "--untracked-files=normal",
+            "--no-renames",
+            "--ignore-submodules=none",
+        ],
+    )
+    .ok_or("Cannot inspect local files.")?
+    .into_bytes();
+    let protected = matches!(name, "main" | "master" | "dev" | "develop" | "trunk")
+        || git(
+            repo,
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        )
+        .is_some_and(|r| r.trim_end() == format!("origin/{name}"));
+    Ok(Action::Checkout {
+        head,
+        changes,
+        unique,
+        unmerged,
+        protected,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+pub struct TrashItem {
+    pub entry: String,
+    pub size: Option<u64>,
+}
+impl TrashItem {
+    pub fn original(&self) -> &str {
+        self.entry.split_once('\t').map_or(&self.entry, |(_, p)| p)
+    }
+}
+fn local_target(uri: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut chars = uri.strip_prefix("file://")?.bytes();
+    let mut raw = Vec::new();
+    while let Some(b) = chars.next() {
+        raw.push(if b == b'%' {
+            let hi = (chars.next()? as char).to_digit(16)?;
+            let lo = (chars.next()? as char).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            b
+        });
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_vec(raw));
+    path.is_absolute().then_some(path)
+}
+
+// Measure the actual trashed files, never the old paths where replacements may exist.
+fn trash_sizes() -> std::collections::HashMap<String, u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut sizes = std::collections::HashMap::new();
+    let Ok(out) = Command::new("gio")
+        .args(["list", "-u", "-a", "standard::target-uri", "trash:///"])
+        .output()
+    else {
+        return sizes;
+    };
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let paths: Vec<_> = listing
+        .lines()
+        .filter_map(|line| {
+            let (uri, rest) = line.split_once('\t')?;
+            Some((
+                uri,
+                local_target(rest.split_once("standard::target-uri=")?.1)?,
+            ))
+        })
+        .collect();
+    for batch in paths.chunks(128) {
+        let Ok(out) = Command::new("du")
+            .args(["-sx", "-B1", "--null", "--"])
+            .args(batch.iter().map(|(_, p)| p))
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            for (uri, p) in batch {
+                if let Some((n, false)) = measure(p) {
+                    sizes.insert(uri.to_string(), n);
+                }
+            }
+            continue;
+        }
+        for line in out.stdout.split(|b| *b == 0) {
+            let Some(tab) = line.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            if let Some((uri, _)) = batch
+                .iter()
+                .find(|(_, p)| p.as_os_str().as_bytes() == &line[tab + 1..])
+                && let Ok(n) = String::from_utf8_lossy(&line[..tab]).parse()
+            {
+                sizes.insert(uri.to_string(), n);
+            }
+        }
+    }
+    sizes
+}
+// Let the desktop Trash backend handle mounted volumes and metadata.
+pub fn trash_items() -> Result<Vec<TrashItem>, &'static str> {
+    let out = Command::new("gio")
+        .args(["trash", "--list"])
+        .output()
+        .map_err(|_| "Install GIO to view the Trash.")?;
+    if !out.status.success() {
+        return Err("Could not read the desktop Trash.");
+    }
+    let sizes = trash_sizes();
+    let mut entries = String::from_utf8(out.stdout)
+        .map_err(|_| "Some names could not be read. Open Trash to review them.")?
+        .lines()
+        .map(|entry| TrashItem {
+            entry: entry.to_owned(),
+            size: entry
+                .split_once('\t')
+                .and_then(|(uri, _)| sizes.get(uri).copied()),
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| b.size.cmp(&a.size).then(a.entry.cmp(&b.entry)));
+    Ok(entries)
+}
+
+pub fn empty_trash(reviewed: &[TrashItem]) -> Result<(), &'static str> {
+    if reviewed.is_empty() || trash_items()? != reviewed {
+        return Err("The Trash changed. Check the updated list and try again.");
+    }
+    if !Command::new("gio")
+        .args(["trash", "--empty"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+        || !trash_items()?.is_empty()
+    {
+        return Err("Some items could not be removed. Check the Trash again.");
+    }
+    Ok(())
 }
